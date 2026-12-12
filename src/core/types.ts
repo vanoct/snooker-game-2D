@@ -14,10 +14,18 @@ export interface TableDimensions {
   readonly width: number;
   readonly height: number;
   readonly ballRadius: number;
-  readonly ballMass: number;
   readonly baulkLineX: number;
   readonly dZoneRadius: number;
   readonly blackSpotOffsetFromTop: number;
+}
+
+export interface TableSpots {
+  readonly yellow: { readonly x: number; readonly y: number };
+  readonly green: { readonly x: number; readonly y: number };
+  readonly brown: { readonly x: number; readonly y: number };
+  readonly blue: { readonly x: number; readonly y: number };
+  readonly pink: { readonly x: number; readonly y: number };
+  readonly black: { readonly x: number; readonly y: number };
 }
 
 export interface PhysicsConfig {
@@ -48,18 +56,7 @@ export interface BallState {
   omegaZ: number;
 }
 
-export interface BallSnapshot {
-  readonly id: number;
-  readonly kind: BallKind;
-  readonly points: number;
-  readonly x: number;
-  readonly y: number;
-  readonly vx: number;
-  readonly vy: number;
-  readonly omegaX: number;
-  readonly omegaY: number;
-  readonly omegaZ: number;
-}
+export type BallSnapshot = Readonly<BallState>;
 
 export interface StrikeInput {
   readonly angleRad: number;
@@ -75,7 +72,7 @@ export interface SessionSnapshot {
 }
 
 export interface PracticeSessionOptions {
-  readonly seed?: number;
+  readonly seed: number;
   readonly table?: Partial<TableDimensions>;
   readonly physics?: Partial<PhysicsConfig>;
 }

@@ -37,9 +37,42 @@ export function applySmoothSettle(ball: BallState, physics: PhysicsConfig): void
   }
 }
 
-function syncRollingOmega(ball: BallState, radius: number): void {
+export function syncRollingOmega(ball: BallState, radius: number): void {
   ball.omegaX = -ball.vy / radius;
   ball.omegaY = ball.vx / radius;
+}
+
+function clampBallToTable(ball: BallState, table: TableDimensions): void {
+  const r = table.ballRadius;
+  if (ball.x < r) ball.x = r;
+  else if (ball.x > table.width - r) ball.x = table.width - r;
+  if (ball.y < r) ball.y = r;
+  else if (ball.y > table.height - r) ball.y = table.height - r;
+}
+
+function separatePairIfOverlapping(
+  a: BallState,
+  b: BallState,
+  table: TableDimensions,
+): { readonly nx: number; readonly ny: number } {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy);
+  const nx = dist > EPSILON ? dx / dist : 1;
+  const ny = dist > EPSILON ? dy / dist : 0;
+
+  const diameter = 2 * table.ballRadius;
+  if (dist < diameter - 1e-9) {
+    const push = (diameter - dist) * 0.5;
+    a.x -= nx * push;
+    a.y -= ny * push;
+    b.x += nx * push;
+    b.y += ny * push;
+    clampBallToTable(a, table);
+    clampBallToTable(b, table);
+  }
+
+  return { nx, ny };
 }
 
 function applyRollingFriction(
@@ -137,7 +170,6 @@ function findEarliestCollision(
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const bHalf = dx * dvx + dy * dvy;
-      // Only approaching balls can collide
       if (bHalf >= -EPSILON) {
         continue;
       }
@@ -198,21 +230,7 @@ function resolveCollision(
 
   const a = balls[event.indexA];
   const b = balls[event.indexB];
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const dist = Math.hypot(dx, dy);
-
-  const nx = dist > EPSILON ? dx / dist : 1;
-  const ny = dist > EPSILON ? dy / dist : 0;
-
-  const diameter = 2 * r;
-  if (dist < diameter) {
-    const overlap = (diameter - dist) * 0.5;
-    a.x -= nx * overlap;
-    a.y -= ny * overlap;
-    b.x += nx * overlap;
-    b.y += ny * overlap;
-  }
+  const { nx, ny } = separatePairIfOverlapping(a, b, table);
 
   const relVn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
   if (relVn < 0) {
@@ -230,36 +248,13 @@ function enforceBoundsAndSeparation(
   balls: BallState[],
   table: TableDimensions,
 ): void {
-  const r = table.ballRadius;
-  const minX = r;
-  const maxX = table.width - r;
-  const minY = r;
-  const maxY = table.height - r;
-  const diameter = 2 * r;
-
   for (const ball of balls) {
-    if (ball.x < minX) ball.x = minX;
-    if (ball.x > maxX) ball.x = maxX;
-    if (ball.y < minY) ball.y = minY;
-    if (ball.y > maxY) ball.y = maxY;
+    clampBallToTable(ball, table);
   }
 
   for (let i = 0; i < balls.length; i++) {
-    const a = balls[i];
     for (let j = i + 1; j < balls.length; j++) {
-      const b = balls[j];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < diameter - 1e-9) {
-        const nx = dist > EPSILON ? dx / dist : 1;
-        const ny = dist > EPSILON ? dy / dist : 0;
-        const push = (diameter - dist) * 0.5;
-        a.x = Math.min(maxX, Math.max(minX, a.x - nx * push));
-        a.y = Math.min(maxY, Math.max(minY, a.y - ny * push));
-        b.x = Math.min(maxX, Math.max(minX, b.x + nx * push));
-        b.y = Math.min(maxY, Math.max(minY, b.y + ny * push));
-      }
+      separatePairIfOverlapping(balls[i], balls[j], table);
     }
   }
 }
@@ -291,10 +286,8 @@ export function stepPhysicsFixed(
     iterations += 1;
   }
 
-  if (remaining > EPSILON) {
-    advanceLinearPositions(balls, remaining);
-  }
-
+  // Never blind-advance unsimulated remaining time if the collision cap is reached,
+  // preserving strict zero-tunneling invariants on dense break impacts.
   applyRollingFriction(balls, dt * 0.5, table, physics);
   enforceBoundsAndSeparation(balls, table);
 

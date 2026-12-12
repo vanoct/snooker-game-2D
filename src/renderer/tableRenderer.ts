@@ -1,10 +1,10 @@
+import { getTableSpots } from "../core/config";
 import type { BallKind, BallSnapshot, SessionSnapshot, TableDimensions } from "../core/types";
 import { type TableViewport, worldToCanvas } from "./tableLayout";
 
 export interface AimVisualState {
   readonly angleRad: number;
   readonly power: number;
-  readonly isCharging: boolean;
 }
 
 const BALL_COLORS: Record<BallKind, { readonly base: string; readonly shade: string }> = {
@@ -30,7 +30,6 @@ function drawClothGrain(
   ctx.rect(left, top, width, height);
   ctx.clip();
 
-  // Subtle horizontal baize weave strokes
   ctx.strokeStyle = "rgba(255, 255, 255, 0.018)";
   ctx.lineWidth = 1;
   for (let y = top; y < top + height; y += 3) {
@@ -81,7 +80,7 @@ export function createStaticTableCanvas(
   const frameH = vp.playHeight + outerPad * 2;
   const cornerRadius = vp.railThickness * 0.55;
 
-  // Ambient drop shadow beneath table
+  // Ambient drop shadow beneath wooden table frame
   ctx.save();
   ctx.shadowColor = "rgba(0, 0, 0, 0.62)";
   ctx.shadowBlur = 32;
@@ -101,7 +100,7 @@ export function createStaticTableCanvas(
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  // Cushion bed (darker baize around inner playing surface)
+  // Cushion bed around straight inner rails
   const cushionX = vp.playLeft - vp.cushionThickness;
   const cushionY = vp.playTop - vp.cushionThickness;
   const cushionW = vp.playWidth + vp.cushionThickness * 2;
@@ -125,48 +124,14 @@ export function createStaticTableCanvas(
   ctx.fillRect(vp.playLeft, vp.playTop, vp.playWidth, vp.playHeight);
   drawClothGrain(ctx, vp.playLeft, vp.playTop, vp.playWidth, vp.playHeight);
 
-  // Inner cushion edge bevel & shadow
-  ctx.strokeStyle = "rgba(0, 0, 0, 0.35)";
+  // Inner straight cushion edge bevel (matches T1 straight-cushion physics cleanly)
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.38)";
   ctx.lineWidth = Math.max(2, vp.scale * 0.012);
   ctx.strokeRect(vp.playLeft, vp.playTop, vp.playWidth, vp.playHeight);
 
-  // Brass corner & side pocket plates
-  const pocketPoints = [
-    { x: vp.playLeft, y: vp.playTop, corner: true },
-    { x: vp.playLeft + vp.playWidth * 0.5, y: vp.playTop - vp.cushionThickness * 0.25, corner: false },
-    { x: vp.playLeft + vp.playWidth, y: vp.playTop, corner: true },
-    { x: vp.playLeft, y: vp.playTop + vp.playHeight, corner: true },
-    { x: vp.playLeft + vp.playWidth * 0.5, y: vp.playTop + vp.playHeight + vp.cushionThickness * 0.25, corner: false },
-    { x: vp.playLeft + vp.playWidth, y: vp.playTop + vp.playHeight, corner: true },
-  ];
-
-  const pocketVisualRadius = table.ballRadius * 1.65 * vp.scale;
-  for (const p of pocketPoints) {
-    // Brass surround
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, pocketVisualRadius * 1.28, 0, Math.PI * 2);
-    const brassGrad = ctx.createLinearGradient(
-      p.x - pocketVisualRadius,
-      p.y - pocketVisualRadius,
-      p.x + pocketVisualRadius,
-      p.y + pocketVisualRadius,
-    );
-    brassGrad.addColorStop(0, "#e3c575");
-    brassGrad.addColorStop(0.5, "#b38736");
-    brassGrad.addColorStop(1, "#6f4f18");
-    ctx.fillStyle = brassGrad;
-    ctx.fill();
-
-    // Dark pocket well
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, pocketVisualRadius, 0, Math.PI * 2);
-    ctx.fillStyle = "#080b0a";
-    ctx.fill();
-  }
-
   // Baulk line & D-Zone markings
   const baulkX = vp.playLeft + table.baulkLineX * vp.scale;
-  const centerY = vp.playTop + (table.height * 0.5) * vp.scale;
+  const centerY = vp.playTop + table.height * 0.5 * vp.scale;
   const dRadiusPx = table.dZoneRadius * vp.scale;
 
   ctx.save();
@@ -182,18 +147,11 @@ export function createStaticTableCanvas(
   ctx.arc(baulkX, centerY, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
   ctx.stroke();
 
-  // Official spot markers (blue, pink, black)
-  const blueX = table.width * 0.5;
-  const pinkX = (blueX + table.width) * 0.5;
-  const blackX = table.width - table.blackSpotOffsetFromTop;
-  const spots = [
-    { x: table.baulkLineX, y: table.height * 0.5 },
-    { x: blueX, y: table.height * 0.5 },
-    { x: pinkX, y: table.height * 0.5 },
-    { x: blackX, y: table.height * 0.5 },
-  ];
+  // Official spot markers (derived from shared core spot geometry)
+  const spots = getTableSpots(table);
+  const spotList = [spots.brown, spots.blue, spots.pink, spots.black];
   ctx.fillStyle = "rgba(241, 248, 243, 0.65)";
-  for (const spot of spots) {
+  for (const spot of spotList) {
     const pos = worldToCanvas(spot.x, spot.y, vp);
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, Math.max(1.8, vp.scale * 0.006), 0, Math.PI * 2);
@@ -240,7 +198,8 @@ function drawBall(
   // Crisp top-left specular highlight
   ctx.beginPath();
   ctx.arc(pos.x - radiusPx * 0.3, pos.y - radiusPx * 0.32, radiusPx * 0.26, 0, Math.PI * 2);
-  ctx.fillStyle = ball.kind === "black" ? "rgba(255, 255, 255, 0.35)" : "rgba(255, 255, 255, 0.45)";
+  ctx.fillStyle =
+    ball.kind === "black" ? "rgba(255, 255, 255, 0.35)" : "rgba(255, 255, 255, 0.45)";
   ctx.fill();
 }
 
@@ -269,7 +228,7 @@ function drawCueAndAim(
 
   // Cue stick pulling back proportionally to power
   const pullbackPx = aim.power * Math.min(vp.playWidth * 0.12, 110);
-  const tipOffset = radiusPx + 10 + pullbackPx;
+  const tipDistancePx = radiusPx + 10 + pullbackPx;
   const cueLength = Math.min(vp.playWidth * 0.36, 360);
 
   ctx.save();
@@ -278,8 +237,8 @@ function drawCueAndAim(
 
   // Cue shadow
   ctx.beginPath();
-  ctx.moveTo(tipOffset, 2);
-  ctx.lineTo(tipOffset + cueLength, 4.5);
+  ctx.moveTo(tipDistancePx, 2);
+  ctx.lineTo(tipDistancePx + cueLength, 4.5);
   ctx.strokeStyle = "rgba(0, 0, 0, 0.32)";
   ctx.lineWidth = 5;
   ctx.lineCap = "round";
@@ -287,31 +246,31 @@ function drawCueAndAim(
 
   // Leather tip + brass ferrule
   ctx.beginPath();
-  ctx.moveTo(tipOffset, 0);
-  ctx.lineTo(tipOffset + 4, 0);
+  ctx.moveTo(tipDistancePx, 0);
+  ctx.lineTo(tipDistancePx + 4, 0);
   ctx.strokeStyle = "#3b82f6";
   ctx.lineWidth = 3.2;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.moveTo(tipOffset + 4, 0);
-  ctx.lineTo(tipOffset + 10, 0);
+  ctx.moveTo(tipDistancePx + 4, 0);
+  ctx.lineTo(tipDistancePx + 10, 0);
   ctx.strokeStyle = "#d9b45a";
   ctx.lineWidth = 3.4;
   ctx.stroke();
 
   // Ash wood shaft
   ctx.beginPath();
-  ctx.moveTo(tipOffset + 10, 0);
-  ctx.lineTo(tipOffset + cueLength * 0.68, 0);
+  ctx.moveTo(tipDistancePx + 10, 0);
+  ctx.lineTo(tipDistancePx + cueLength * 0.68, 0);
   ctx.strokeStyle = "#e6cfa3";
   ctx.lineWidth = 4.2;
   ctx.stroke();
 
   // Ebony butt
   ctx.beginPath();
-  ctx.moveTo(tipOffset + cueLength * 0.68, 0);
-  ctx.lineTo(tipOffset + cueLength, 0);
+  ctx.moveTo(tipDistancePx + cueLength * 0.68, 0);
+  ctx.lineTo(tipDistancePx + cueLength, 0);
   ctx.strokeStyle = "#261c15";
   ctx.lineWidth = 6.2;
   ctx.lineCap = "round";
@@ -331,7 +290,6 @@ export function renderTableFrame(
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
   ctx.clearRect(0, 0, vp.canvasWidth, vp.canvasHeight);
 
-  // Blit cached static table
   ctx.drawImage(staticTableCanvas, 0, 0, vp.canvasWidth, vp.canvasHeight);
 
   const radiusPx = snapshot.table.ballRadius * vp.scale;

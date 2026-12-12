@@ -1,5 +1,5 @@
 import { DEFAULT_PHYSICS_CONFIG, STANDARD_TABLE_DIMENSIONS } from "./config";
-import { stepPhysicsFixed } from "./physics";
+import { stepPhysicsFixed, syncRollingOmega } from "./physics";
 import { createStandardOpeningRack } from "./rack";
 import type {
   BallSnapshot,
@@ -13,26 +13,14 @@ import type {
   TableDimensions,
 } from "./types";
 
-const DEFAULT_SEED = 20260101;
 const DEFAULT_MAX_SETTLE_SECONDS = 60;
 
 function cloneBallSnapshot(ball: BallState): BallSnapshot {
-  return {
-    id: ball.id,
-    kind: ball.kind,
-    points: ball.points,
-    x: ball.x,
-    y: ball.y,
-    vx: ball.vx,
-    vy: ball.vy,
-    omegaX: ball.omegaX,
-    omegaY: ball.omegaY,
-    omegaZ: ball.omegaZ,
-  };
+  return { ...ball };
 }
 
 export function createPracticeSession(
-  options: PracticeSessionOptions = {},
+  options: PracticeSessionOptions,
 ): PracticeSession {
   const table: TableDimensions = Object.freeze({
     ...STANDARD_TABLE_DIMENSIONS,
@@ -43,7 +31,7 @@ export function createPracticeSession(
     ...options.physics,
   });
 
-  let currentSeed = options.seed ?? DEFAULT_SEED;
+  let currentSeed = options.seed;
   let phase: SessionPhase = "AIMING";
   let shotCount = 0;
   let timeAccumulator = 0;
@@ -86,8 +74,7 @@ export function createPracticeSession(
 
       cueBall.vx = Math.cos(shot.angleRad) * speed;
       cueBall.vy = Math.sin(shot.angleRad) * speed;
-      cueBall.omegaX = -cueBall.vy / table.ballRadius;
-      cueBall.omegaY = cueBall.vx / table.ballRadius;
+      syncRollingOmega(cueBall, table.ballRadius);
       cueBall.omegaZ = 0;
 
       phase = "SIMULATING";
@@ -101,7 +88,6 @@ export function createPracticeSession(
 
       timeAccumulator += dtSeconds;
       const fixedDt = physics.fixedStepSeconds;
-      // Small epsilon prevents floating-point drift when dt is an exact multiple of fixedDt (e.g. 1/60 = 2 * 1/120)
       while (phase === "SIMULATING" && timeAccumulator + 1e-12 >= fixedDt) {
         timeAccumulator = Math.max(0, timeAccumulator - fixedDt);
         advanceFixedTick();

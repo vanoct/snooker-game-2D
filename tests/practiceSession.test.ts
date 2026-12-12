@@ -141,19 +141,41 @@ describe("PracticeSession", () => {
       session.strike({ angleRad: angleToPack, power: 1.0 });
 
       const r = start.table.ballRadius;
+      let minPairwiseDistance = Number.POSITIVE_INFINITY;
+      let outOfBoundsDetected = false;
+      let nonFiniteDetected = false;
       let steps = 0;
+
       while (session.getSnapshot().phase === "SIMULATING" && steps < 8000) {
         const snap = session.step(1 / 120);
-        for (const ball of snap.balls) {
-          expect(Number.isFinite(ball.x)).toBe(true);
-          expect(Number.isFinite(ball.y)).toBe(true);
-          expect(ball.x).toBeGreaterThanOrEqual(r - 1e-5);
-          expect(ball.x).toBeLessThanOrEqual(snap.table.width - r + 1e-5);
-          expect(ball.y).toBeGreaterThanOrEqual(r - 1e-5);
-          expect(ball.y).toBeLessThanOrEqual(snap.table.height - r + 1e-5);
+        const balls = snap.balls;
+        for (let i = 0; i < balls.length; i++) {
+          const a = balls[i];
+          if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+            nonFiniteDetected = true;
+          }
+          if (
+            a.x < r - 1e-5 ||
+            a.x > snap.table.width - r + 1e-5 ||
+            a.y < r - 1e-5 ||
+            a.y > snap.table.height - r + 1e-5
+          ) {
+            outOfBoundsDetected = true;
+          }
+          for (let j = i + 1; j < balls.length; j++) {
+            const b = balls[j];
+            const dist = Math.hypot(a.x - b.x, a.y - b.y);
+            if (dist < minPairwiseDistance) {
+              minPairwiseDistance = dist;
+            }
+          }
         }
         steps += 1;
       }
+
+      expect(nonFiniteDetected).toBe(false);
+      expect(outOfBoundsDetected).toBe(false);
+      expect(minPairwiseDistance).toBeGreaterThanOrEqual(2 * r - 1e-5);
 
       return { start, end: session.getSnapshot() };
     };

@@ -1,3 +1,4 @@
+import { getTableSpots } from "./config";
 import { createSeededRng } from "./prng";
 import type { BallKind, BallState, PhysicsConfig, TableDimensions } from "./types";
 
@@ -30,10 +31,8 @@ export function createStandardOpeningRack(
   physics: PhysicsConfig,
   seed: number,
 ): BallState[] {
-  const centerY = table.height / 2;
-  const blueX = table.width / 2;
-  const pinkX = (blueX + table.width) / 2;
-  const blackX = table.width - table.blackSpotOffsetFromTop;
+  const spots = getTableSpots(table);
+  const centerY = table.height * 0.5;
 
   // Cue ball starts inside D-Zone (left of baulk line, safely clear of baulk colours)
   const cueX = table.baulkLineX - table.dZoneRadius * 0.5;
@@ -41,12 +40,12 @@ export function createStandardOpeningRack(
 
   const balls: BallState[] = [
     createRestingBall(0, "cue", 0, cueX, cueY),
-    createRestingBall(16, "yellow", 2, table.baulkLineX, centerY + table.dZoneRadius),
-    createRestingBall(17, "green", 3, table.baulkLineX, centerY - table.dZoneRadius),
-    createRestingBall(18, "brown", 4, table.baulkLineX, centerY),
-    createRestingBall(19, "blue", 5, blueX, centerY),
-    createRestingBall(20, "pink", 6, pinkX, centerY),
-    createRestingBall(21, "black", 7, blackX, centerY),
+    createRestingBall(16, "yellow", 2, spots.yellow.x, spots.yellow.y),
+    createRestingBall(17, "green", 3, spots.green.x, spots.green.y),
+    createRestingBall(18, "brown", 4, spots.brown.x, spots.brown.y),
+    createRestingBall(19, "blue", 5, spots.blue.x, spots.blue.y),
+    createRestingBall(20, "pink", 6, spots.pink.x, spots.pink.y),
+    createRestingBall(21, "black", 7, spots.black.x, spots.black.y),
   ];
 
   // Clamp jitter below half the gap so adjacent reds can never overlap on initialization
@@ -58,7 +57,7 @@ export function createStandardOpeningRack(
 
   const pitch = 2 * table.ballRadius + physics.rackGapMeters;
   const rowStepX = pitch * (Math.sqrt(3) / 2);
-  const apexX = pinkX + 2 * table.ballRadius + APEX_CLEARANCE_FROM_PINK_METERS;
+  const apexX = spots.pink.x + 2 * table.ballRadius + APEX_CLEARANCE_FROM_PINK_METERS;
 
   let redId = 1;
   for (let row = 0; row < RED_TRIANGLE_ROWS; row++) {

@@ -8,6 +8,7 @@ import {
   renderTableFrame,
 } from "./renderer/tableRenderer";
 
+const INITIAL_RACK_SEED = 20260101;
 const MAX_DRAG_POWER_PIXELS = 220;
 const MIN_STRIKE_POWER = 0.015;
 const MAX_FRAME_DT_SECONDS = 0.05;
@@ -22,7 +23,7 @@ interface DragChargeState {
 export function App() {
   const sessionRef = useRef<PracticeSession | null>(null);
   if (sessionRef.current === null) {
-    sessionRef.current = createPracticeSession();
+    sessionRef.current = createPracticeSession({ seed: INITIAL_RACK_SEED });
   }
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -30,11 +31,7 @@ export function App() {
   const viewportRef = useRef<TableViewport | null>(null);
   const staticTableRef = useRef<HTMLCanvasElement | null>(null);
 
-  const aimRef = useRef<AimVisualState>({
-    angleRad: 0,
-    power: 0,
-    isCharging: false,
-  });
+  const aimRef = useRef<AimVisualState>({ angleRad: 0, power: 0 });
   const dragRef = useRef<DragChargeState | null>(null);
 
   const [phase, setPhase] = useState<SessionPhase>("AIMING");
@@ -120,6 +117,21 @@ export function App() {
     };
   };
 
+  const computeAimAngleFromPointer = (
+    pointer: { readonly x: number; readonly y: number },
+    vp: TableViewport,
+    session: PracticeSession,
+  ): number | null => {
+    const cueBall = session.getSnapshot().balls.find((b) => b.kind === "cue");
+    if (!cueBall) {
+      return null;
+    }
+    const worldPos = canvasToWorld(pointer.x, pointer.y, vp);
+    const dx = worldPos.x - cueBall.x;
+    const dy = worldPos.y - cueBall.y;
+    return Math.hypot(dx, dy) > 1e-4 ? Math.atan2(dy, dx) : null;
+  };
+
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const session = sessionRef.current;
     const vp = viewportRef.current;
@@ -128,40 +140,24 @@ export function App() {
       return;
     }
 
-    const snapshot = session.getSnapshot();
-    if (snapshot.phase !== "AIMING") {
+    if (session.getSnapshot().phase !== "AIMING") {
       return;
     }
 
     const drag = dragRef.current;
     if (drag && drag.pointerId === event.pointerId) {
-      // Project pointer pull along the backward cue vector
       const backX = -Math.cos(drag.lockedAngleRad);
       const backY = -Math.sin(drag.lockedAngleRad);
       const pullPx = (pointer.x - drag.startX) * backX + (pointer.y - drag.startY) * backY;
       const nextPower = Math.min(1, Math.max(0, pullPx / MAX_DRAG_POWER_PIXELS));
-      aimRef.current = {
-        angleRad: drag.lockedAngleRad,
-        power: nextPower,
-        isCharging: true,
-      };
+      aimRef.current = { angleRad: drag.lockedAngleRad, power: nextPower };
       setPowerRatio(nextPower);
       return;
     }
 
-    const cueBall = snapshot.balls.find((b) => b.kind === "cue");
-    if (!cueBall) {
-      return;
-    }
-    const worldPos = canvasToWorld(pointer.x, pointer.y, vp);
-    const dx = worldPos.x - cueBall.x;
-    const dy = worldPos.y - cueBall.y;
-    if (Math.hypot(dx, dy) > 1e-4) {
-      aimRef.current = {
-        angleRad: Math.atan2(dy, dx),
-        power: 0,
-        isCharging: false,
-      };
+    const angle = computeAimAngleFromPointer(pointer, vp, session);
+    if (angle !== null) {
+      aimRef.current = { angleRad: angle, power: 0 };
     }
   };
 
@@ -170,26 +166,37 @@ export function App() {
       return;
     }
     const session = sessionRef.current;
+    const vp = viewportRef.current;
     const pointer = getPointerCoords(event);
-    if (!session || !pointer) {
+    if (!session || !vp || !pointer) {
       return;
     }
     if (session.getSnapshot().phase !== "AIMING") {
       return;
     }
 
+    const freshAngle = computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad;
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = {
       pointerId: event.pointerId,
       startX: pointer.x,
       startY: pointer.y,
-      lockedAngleRad: aimRef.current.angleRad,
+      lockedAngleRad: freshAngle,
     };
-    aimRef.current = {
-      ...aimRef.current,
-      power: 0,
-      isCharging: true,
-    };
+    aimRef.current = { angleRad: freshAngle, power: 0 };
+    setPowerRatio(0);
+  };
+
+  const handlePointerCancel = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    dragRef.current = null;
+    aimRef.current = { angleRad: drag.lockedAngleRad, power: 0 };
     setPowerRatio(0);
   };
 
@@ -207,11 +214,7 @@ export function App() {
     const finalPower = aimRef.current.power;
     const finalAngle = drag.lockedAngleRad;
     dragRef.current = null;
-    aimRef.current = {
-      angleRad: finalAngle,
-      power: 0,
-      isCharging: false,
-    };
+    aimRef.current = { angleRad: finalAngle, power: 0 };
     setPowerRatio(0);
 
     if (finalPower >= MIN_STRIKE_POWER) {
@@ -228,7 +231,7 @@ export function App() {
       return;
     }
     dragRef.current = null;
-    aimRef.current = { angleRad: 0, power: 0, isCharging: false };
+    aimRef.current = { angleRad: 0, power: 0 };
     setPowerRatio(0);
     const snap = session.resetRack();
     setPhase(snap.phase);
@@ -262,7 +265,7 @@ export function App() {
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
         />
 
         <div className="hud-footer">
