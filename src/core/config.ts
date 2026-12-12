@@ -1,0 +1,35 @@
+import type { PhysicsConfig, TableDimensions } from "./types";
+
+/**
+ * Standard 12ft full-size WPBSA snooker table dimensions in SI units (meters, kilograms).
+ * Coordinate origin (0, 0) is the top-left inner cushion corner:
+ * - +x points from baulk cushion (0) toward top cushion (width)
+ * - +y points downward across the table (0 to height)
+ */
+export const STANDARD_TABLE_DIMENSIONS: TableDimensions = Object.freeze({
+  width: 3.569,
+  height: 1.778,
+  ballRadius: 0.02625,
+  ballMass: 0.14,
+  baulkLineX: 0.737,
+  dZoneRadius: 0.292,
+  blackSpotOffsetFromTop: 0.324,
+});
+
+/**
+ * Centralized tunable physics constants for feel calibration and regression testing.
+ */
+export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = Object.freeze({
+  gravity: 9.81,
+  rollingResistance: 0.0115,
+  ballBallRestitution: 0.94,
+  cushionRestitution: 0.8,
+  minCueSpeed: 0.25,
+  maxCueSpeed: 7.5,
+  linearSettleSpeed: 0.005,
+  angularSettleSpeed: 0.1,
+  rackGapMeters: 0.0002,
+  rackJitterMeters: 0.00005,
+  fixedStepSeconds: 1 / 120,
+  maxCollisionIterationsPerStep: 64,
+});
