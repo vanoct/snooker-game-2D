@@ -44,6 +44,12 @@ export interface TableDimensions {
   readonly middlePocketMouth: number;
   readonly cornerJawRadius: number;
   readonly middleJawRadius: number;
+  readonly cornerPocketInset: number;
+  readonly cornerPocketDropRadius: number;
+  readonly cornerPocketVisualRadius: number;
+  readonly middlePocketInset: number;
+  readonly middlePocketDropRadius: number;
+  readonly middlePocketVisualRadius: number;
 }
 
 export interface TableSpots {
@@ -66,6 +72,9 @@ export interface PhysicsConfig {
   readonly minCushionRestitution: number;
   readonly cushionSpeedLoss: number;
   readonly cushionFriction: number;
+  readonly cushionRollDamping: number;
+  readonly pocketFallPullMargin: number;
+  readonly pocketFallAcceleration: number;
   readonly maxTipOffsetRatio: number;
   readonly minCueSpeed: number;
   readonly maxCueSpeed: number;
@@ -107,8 +116,7 @@ export type PhysicsEvent =
   | {
       readonly kind: "cue_strike";
       readonly speed: number;
-      readonly tipOffsetX: number;
-      readonly tipOffsetY: number;
+      readonly tipOffset: CueTipOffset;
     }
   | {
       readonly kind: "ball_ball";

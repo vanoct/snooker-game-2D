@@ -19,6 +19,12 @@ export const STANDARD_TABLE_DIMENSIONS: TableDimensions = Object.freeze({
   middlePocketMouth: 0.092,
   cornerJawRadius: 0.045,
   middleJawRadius: 0.06,
+  cornerPocketInset: 0.024,
+  cornerPocketDropRadius: 0.054,
+  cornerPocketVisualRadius: 0.048,
+  middlePocketInset: 0.064,
+  middlePocketDropRadius: 0.046,
+  middlePocketVisualRadius: 0.046,
 });
 
 export function getTableSpots(table: TableDimensions): TableSpots {
@@ -52,6 +58,9 @@ export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = Object.freeze({
   minCushionRestitution: 0.58,
   cushionSpeedLoss: 0.025,
   cushionFriction: 0.24,
+  cushionRollDamping: 0.2,
+  pocketFallPullMargin: 0.024,
+  pocketFallAcceleration: 1.45,
   maxTipOffsetRatio: 0.65,
   minCueSpeed: 0.18,
   maxCueSpeed: 5.8,

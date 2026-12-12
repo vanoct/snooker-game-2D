@@ -4,13 +4,13 @@ import type { CueTipOffset } from "../core/types";
 
 interface CueTipControlProps {
   readonly offset: CueTipOffset;
+  readonly maxTipOffsetRatio: number;
   readonly disabled: boolean;
   readonly onChange: (next: CueTipOffset) => void;
 }
 
 const DIAL_SIZE = 104;
 const DIAL_RADIUS = DIAL_SIZE / 2;
-const SAFE_RING_RADIUS = DIAL_RADIUS * 0.68;
 const KEYBOARD_STEP = 0.14;
 
 function describeTipOffset(offset: CueTipOffset): string {
@@ -24,7 +24,13 @@ function describeTipOffset(offset: CueTipOffset): string {
   return parts.length > 0 ? parts.join(" + ") : "正中平击";
 }
 
-export function CueTipControl({ offset, disabled, onChange }: CueTipControlProps) {
+export function CueTipControl({
+  offset,
+  maxTipOffsetRatio,
+  disabled,
+  onChange,
+}: CueTipControlProps) {
+  const safeRingRadius = DIAL_RADIUS * maxTipOffsetRatio;
   const dialRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<boolean>(false);
   const offsetRef = useRef<CueTipOffset>(offset);
@@ -67,9 +73,9 @@ export function CueTipControl({ offset, disabled, onChange }: CueTipControlProps
     const rect = dial.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    const nx = (clientX - cx) / SAFE_RING_RADIUS;
+    const nx = (clientX - cx) / safeRingRadius;
     // Screen +Y points down, whereas high shot (+y) is upward on the cue ball face
-    const ny = -(clientY - cy) / SAFE_RING_RADIUS;
+    const ny = -(clientY - cy) / safeRingRadius;
     onChange(clampCueTipOffset({ x: nx, y: ny }));
   };
 
@@ -101,8 +107,8 @@ export function CueTipControl({ offset, disabled, onChange }: CueTipControlProps
     }
   };
 
-  const markerLeft = DIAL_RADIUS + offset.x * SAFE_RING_RADIUS;
-  const markerTop = DIAL_RADIUS - offset.y * SAFE_RING_RADIUS;
+  const markerLeft = DIAL_RADIUS + offset.x * safeRingRadius;
+  const markerTop = DIAL_RADIUS - offset.y * safeRingRadius;
   const isCentered = Math.hypot(offset.x, offset.y) < 0.04;
 
   return (
@@ -126,8 +132,8 @@ export function CueTipControl({ offset, disabled, onChange }: CueTipControlProps
         <div
           className="cue-tip-safe-ring"
           style={{
-            width: SAFE_RING_RADIUS * 2,
-            height: SAFE_RING_RADIUS * 2,
+            width: safeRingRadius * 2,
+            height: safeRingRadius * 2,
           }}
         />
         <div className="cue-tip-crosshair-h" />

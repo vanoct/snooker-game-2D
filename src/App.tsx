@@ -266,23 +266,16 @@ export function App() {
     syncUiFromSnapshot(session);
   };
 
-  const statusText =
+  const statusBadge =
     phase === "SIMULATING"
-      ? "球体运动中"
+      ? { text: "球体运动中", className: "running" }
       : isCuePotted
-        ? "母球落袋"
+        ? { text: "母球落袋", className: "foul" }
         : isAngleLocked
-          ? "方向已锁定"
-          : "自由瞄准";
+          ? { text: "方向已锁定", className: "locked" }
+          : { text: "自由瞄准", className: "ready" };
 
-  const statusClass =
-    phase === "SIMULATING"
-      ? "running"
-      : isCuePotted
-        ? "foul"
-        : isAngleLocked
-          ? "locked"
-          : "ready";
+  const maxTipOffsetRatio = sessionRef.current.getSnapshot().physics.maxTipOffsetRatio;
 
   return (
     <div className="app-shell">
@@ -294,7 +287,7 @@ export function App() {
         </div>
 
         <div className="status-group">
-          <span className={`phase-pill ${statusClass}`}>{statusText}</span>
+          <span className={`phase-pill ${statusBadge.className}`}>{statusBadge.text}</span>
           <span className="metric">已落袋：{pottedCount}</span>
           <span className="metric">已击杆数：{shotCount}</span>
           <button type="button" className="reset-btn" onClick={handleReset}>
@@ -347,6 +340,7 @@ export function App() {
 
             <CueTipControl
               offset={tipOffset}
+              maxTipOffsetRatio={maxTipOffsetRatio}
               disabled={phase === "SIMULATING" || isCuePotted}
               onChange={setTipOffset}
             />

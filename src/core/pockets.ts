@@ -28,8 +28,6 @@ export interface TableGeometry {
   readonly segments: readonly CushionSegment[];
   readonly jaws: readonly PocketJaw[];
   readonly pockets: readonly PocketDropZone[];
-  readonly cornerTangentOffset: number;
-  readonly middleTangentHalfSpan: number;
 }
 
 /**
@@ -84,65 +82,23 @@ export function buildTableGeometry(table: TableDimensions): TableGeometry {
     { x: w + rCorner, y: h - cornerOffset, radius: rCorner },
   ];
 
-  // 6 pocket drop zones positioned behind the jaw throats so balls must pass the narrowest jaw gap to pot
-  const cornerInset = 0.024;
-  const cornerDropRadius = 0.054;
-  const cornerVisualRadius = 0.048;
+  const cInset = table.cornerPocketInset;
+  const cDrop = table.cornerPocketDropRadius;
+  const cVis = table.cornerPocketVisualRadius;
 
-  const midInset = 0.042;
-  const midDropRadius = 0.05;
-  const midVisualRadius = 0.046;
+  const mInset = table.middlePocketInset;
+  const mDrop = table.middlePocketDropRadius;
+  const mVis = table.middlePocketVisualRadius;
 
+  // Pocket drop zones sit strictly behind the jaw entrance so off-center shots collide with jaws first
   const pockets: PocketDropZone[] = [
-    {
-      id: "top-left",
-      x: -cornerInset,
-      y: -cornerInset,
-      dropRadius: cornerDropRadius,
-      visualRadius: cornerVisualRadius,
-    },
-    {
-      id: "top-middle",
-      x: midX,
-      y: -midInset,
-      dropRadius: midDropRadius,
-      visualRadius: midVisualRadius,
-    },
-    {
-      id: "top-right",
-      x: w + cornerInset,
-      y: -cornerInset,
-      dropRadius: cornerDropRadius,
-      visualRadius: cornerVisualRadius,
-    },
-    {
-      id: "bottom-left",
-      x: -cornerInset,
-      y: h + cornerInset,
-      dropRadius: cornerDropRadius,
-      visualRadius: cornerVisualRadius,
-    },
-    {
-      id: "bottom-middle",
-      x: midX,
-      y: h + midInset,
-      dropRadius: midDropRadius,
-      visualRadius: midVisualRadius,
-    },
-    {
-      id: "bottom-right",
-      x: w + cornerInset,
-      y: h + cornerInset,
-      dropRadius: cornerDropRadius,
-      visualRadius: cornerVisualRadius,
-    },
+    { id: "top-left", x: -cInset, y: -cInset, dropRadius: cDrop, visualRadius: cVis },
+    { id: "top-middle", x: midX, y: -mInset, dropRadius: mDrop, visualRadius: mVis },
+    { id: "top-right", x: w + cInset, y: -cInset, dropRadius: cDrop, visualRadius: cVis },
+    { id: "bottom-left", x: -cInset, y: h + cInset, dropRadius: cDrop, visualRadius: cVis },
+    { id: "bottom-middle", x: midX, y: h + mInset, dropRadius: mDrop, visualRadius: mVis },
+    { id: "bottom-right", x: w + cInset, y: h + cInset, dropRadius: cDrop, visualRadius: cVis },
   ];
 
-  return {
-    segments,
-    jaws,
-    pockets,
-    cornerTangentOffset: cornerOffset,
-    middleTangentHalfSpan: midHalfSpan,
-  };
+  return { segments, jaws, pockets };
 }

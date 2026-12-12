@@ -41,6 +41,7 @@ export function createPracticeSession(
   let phase: SessionPhase = "AIMING";
   let shotCount = 0;
   let timeAccumulator = 0;
+  let pendingStepEvents: PhysicsEvent[] = [];
   let recentEvents: PhysicsEvent[] = [];
   let shotEvents: PhysicsEvent[] = [];
 
@@ -103,41 +104,50 @@ export function createPracticeSession(
       phase = "SIMULATING";
       shotCount += 1;
       timeAccumulator = 0;
+      pendingStepEvents = [strikeEvent];
       recentEvents = [strikeEvent];
       shotEvents = [strikeEvent];
     },
     step(dtSeconds: number): SessionSnapshot {
+      const stepEvents: PhysicsEvent[] = pendingStepEvents;
+      pendingStepEvents = [];
+
       if (phase !== "SIMULATING" || !Number.isFinite(dtSeconds) || dtSeconds <= 0) {
-        recentEvents = [];
+        recentEvents = stepEvents;
         return getSnapshot();
       }
 
-      const stepEvents: PhysicsEvent[] = [];
+      const simEvents: PhysicsEvent[] = [];
       timeAccumulator += dtSeconds;
       const fixedDt = physics.fixedStepSeconds;
       while (phase === "SIMULATING" && timeAccumulator + 1e-12 >= fixedDt) {
         timeAccumulator = Math.max(0, timeAccumulator - fixedDt);
-        advanceFixedTick(stepEvents);
+        advanceFixedTick(simEvents);
       }
 
-      recentEvents = stepEvents;
-      if (stepEvents.length > 0) {
-        shotEvents.push(...stepEvents);
+      if (simEvents.length > 0) {
+        shotEvents.push(...simEvents);
+        stepEvents.push(...simEvents);
       }
+      recentEvents = stepEvents;
       return getSnapshot();
     },
     runUntilSettled(maxSimSeconds = DEFAULT_MAX_SETTLE_SECONDS): SessionSnapshot {
+      const accumulatedEvents: PhysicsEvent[] = pendingStepEvents;
+      pendingStepEvents = [];
+
+      const simEvents: PhysicsEvent[] = [];
       const maxSteps = Math.ceil(maxSimSeconds / physics.fixedStepSeconds);
-      const accumulatedEvents: PhysicsEvent[] = [];
       let steps = 0;
       while (phase === "SIMULATING" && steps < maxSteps) {
-        advanceFixedTick(accumulatedEvents);
+        advanceFixedTick(simEvents);
         steps += 1;
       }
-      recentEvents = accumulatedEvents;
-      if (accumulatedEvents.length > 0) {
-        shotEvents.push(...accumulatedEvents);
+      if (simEvents.length > 0) {
+        shotEvents.push(...simEvents);
+        accumulatedEvents.push(...simEvents);
       }
+      recentEvents = accumulatedEvents;
       return getSnapshot();
     },
     resetRack(seed?: number): SessionSnapshot {
@@ -148,6 +158,7 @@ export function createPracticeSession(
       phase = "AIMING";
       shotCount = 0;
       timeAccumulator = 0;
+      pendingStepEvents = [];
       recentEvents = [];
       shotEvents = [];
       return getSnapshot();
