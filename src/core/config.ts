@@ -36,11 +36,12 @@ export function getTableSpots(table: TableDimensions): TableSpots {
  */
 export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = Object.freeze({
   gravity: 9.81,
-  rollingResistance: 0.0115,
-  ballBallRestitution: 0.94,
-  cushionRestitution: 0.8,
-  minCueSpeed: 0.25,
-  maxCueSpeed: 7.5,
+  rollingResistance: 0.028,
+  ballBallRestitution: 0.92,
+  cushionRestitution: 0.72,
+  minCueSpeed: 0.15,
+  maxCueSpeed: 5.2,
+  powerCurveExponent: 1.5,
   linearSettleSpeed: 0.005,
   angularSettleSpeed: 0.1,
   rackGapMeters: 0.0002,

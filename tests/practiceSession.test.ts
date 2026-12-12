@@ -76,7 +76,7 @@ describe("PracticeSession", () => {
 
     const beforeCue = session.getSnapshot().balls.find((b) => b.kind === "cue")!;
     // Aim straight up along open baulk cloth (x = 0.591 has ~1.0m clear cloth to the top rail)
-    session.strike({ angleRad: -Math.PI / 2, power: 0.02 });
+    session.strike({ angleRad: -Math.PI / 2, power: 0.18 });
 
     const during = session.getSnapshot();
     expect(during.phase).toBe("SIMULATING");
@@ -216,8 +216,8 @@ describe("PracticeSession", () => {
     });
 
     const startCueY = fastCloth.getSnapshot().balls.find((b) => b.kind === "cue")!.y;
-    fastCloth.strike({ angleRad: -Math.PI / 2, power: 0.02 });
-    slowCloth.strike({ angleRad: -Math.PI / 2, power: 0.02 });
+    fastCloth.strike({ angleRad: -Math.PI / 2, power: 0.12 });
+    slowCloth.strike({ angleRad: -Math.PI / 2, power: 0.12 });
 
     const fastDist = startCueY - fastCloth.runUntilSettled().balls.find((b) => b.kind === "cue")!.y;
     const slowDist = startCueY - slowCloth.runUntilSettled().balls.find((b) => b.kind === "cue")!.y;

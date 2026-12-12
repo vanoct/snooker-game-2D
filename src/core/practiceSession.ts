@@ -69,8 +69,9 @@ export function createPracticeSession(
       }
 
       const clampedPower = Math.min(1, Math.max(0, shot.power));
+      const curvedPower = Math.pow(clampedPower, physics.powerCurveExponent);
       const speed =
-        physics.minCueSpeed + (physics.maxCueSpeed - physics.minCueSpeed) * clampedPower;
+        physics.minCueSpeed + (physics.maxCueSpeed - physics.minCueSpeed) * curvedPower;
 
       cueBall.vx = Math.cos(shot.angleRad) * speed;
       cueBall.vy = Math.sin(shot.angleRad) * speed;

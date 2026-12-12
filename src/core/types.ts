@@ -35,6 +35,7 @@ export interface PhysicsConfig {
   readonly cushionRestitution: number;
   readonly minCueSpeed: number;
   readonly maxCueSpeed: number;
+  readonly powerCurveExponent: number;
   readonly linearSettleSpeed: number;
   readonly angularSettleSpeed: number;
   readonly rackGapMeters: number;
