@@ -5,6 +5,7 @@ import { type TableViewport, worldToCanvas } from "./tableLayout";
 export interface AimVisualState {
   readonly angleRad: number;
   readonly power: number;
+  readonly isLocked: boolean;
 }
 
 const BALL_COLORS: Record<BallKind, { readonly base: string; readonly shade: string }> = {
@@ -214,20 +215,23 @@ function drawCueAndAim(
   const dirX = Math.cos(aim.angleRad);
   const dirY = Math.sin(aim.angleRad);
 
-  // Subtle aiming direction line
+  // Subtle aiming direction line (highlighted in warm gold when direction is locked)
   const guideLength = vp.playWidth * 0.28;
   ctx.save();
-  ctx.setLineDash([6, 6]);
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
-  ctx.lineWidth = 1.4;
+  ctx.setLineDash(aim.isLocked ? [8, 4] : [6, 6]);
+  ctx.strokeStyle = aim.isLocked
+    ? "rgba(250, 204, 21, 0.85)"
+    : "rgba(255, 255, 255, 0.55)";
+  ctx.lineWidth = aim.isLocked ? 1.8 : 1.4;
   ctx.beginPath();
   ctx.moveTo(origin.x + dirX * (radiusPx + 3), origin.y + dirY * (radiusPx + 3));
   ctx.lineTo(origin.x + dirX * guideLength, origin.y + dirY * guideLength);
   ctx.stroke();
   ctx.restore();
 
-  // Cue stick pulling back proportionally to power
-  const pullbackPx = aim.power * Math.min(vp.playWidth * 0.12, 110);
+  // Cue stick pulling back proportionally to selected power once direction is locked
+  const visualPower = aim.isLocked ? aim.power : 0;
+  const pullbackPx = visualPower * Math.min(vp.playWidth * 0.12, 110);
   const tipDistancePx = radiusPx + 10 + pullbackPx;
   const cueLength = Math.min(vp.playWidth * 0.36, 360);
 

@@ -9,16 +9,9 @@ import {
 } from "./renderer/tableRenderer";
 
 const INITIAL_RACK_SEED = 20260101;
-const MAX_DRAG_POWER_PIXELS = 220;
-const MIN_STRIKE_POWER = 0.015;
+const DEFAULT_POWER_RATIO = 0.45;
+const MIN_STRIKE_POWER = 0.01;
 const MAX_FRAME_DT_SECONDS = 0.05;
-
-interface DragChargeState {
-  readonly pointerId: number;
-  readonly startX: number;
-  readonly startY: number;
-  readonly lockedAngleRad: number;
-}
 
 export function App() {
   const sessionRef = useRef<PracticeSession | null>(null);
@@ -31,12 +24,24 @@ export function App() {
   const viewportRef = useRef<TableViewport | null>(null);
   const staticTableRef = useRef<HTMLCanvasElement | null>(null);
 
-  const aimRef = useRef<AimVisualState>({ angleRad: 0, power: 0 });
-  const dragRef = useRef<DragChargeState | null>(null);
+  const aimRef = useRef<AimVisualState>({
+    angleRad: 0,
+    power: DEFAULT_POWER_RATIO,
+    isLocked: false,
+  });
 
   const [phase, setPhase] = useState<SessionPhase>("AIMING");
   const [shotCount, setShotCount] = useState<number>(0);
-  const [powerRatio, setPowerRatio] = useState<number>(0);
+  const [isAngleLocked, setIsAngleLocked] = useState<boolean>(false);
+  const [powerRatio, setPowerRatio] = useState<number>(DEFAULT_POWER_RATIO);
+
+  const unlockAim = useCallback(() => {
+    aimRef.current = {
+      ...aimRef.current,
+      isLocked: false,
+    };
+    setIsAngleLocked(false);
+  }, []);
 
   const rebuildCanvasSize = useCallback(() => {
     const canvas = canvasRef.current;
@@ -61,6 +66,16 @@ export function App() {
     viewportRef.current = vp;
     staticTableRef.current = createStaticTableCanvas(vp, snapshot.table);
   }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && aimRef.current.isLocked) {
+        unlockAim();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [unlockAim]);
 
   useEffect(() => {
     rebuildCanvasSize();
@@ -140,31 +155,20 @@ export function App() {
       return;
     }
 
-    if (session.getSnapshot().phase !== "AIMING") {
-      return;
-    }
-
-    const drag = dragRef.current;
-    if (drag && drag.pointerId === event.pointerId) {
-      const backX = -Math.cos(drag.lockedAngleRad);
-      const backY = -Math.sin(drag.lockedAngleRad);
-      const pullPx = (pointer.x - drag.startX) * backX + (pointer.y - drag.startY) * backY;
-      const nextPower = Math.min(1, Math.max(0, pullPx / MAX_DRAG_POWER_PIXELS));
-      aimRef.current = { angleRad: drag.lockedAngleRad, power: nextPower };
-      setPowerRatio(nextPower);
+    if (session.getSnapshot().phase !== "AIMING" || aimRef.current.isLocked) {
       return;
     }
 
     const angle = computeAimAngleFromPointer(pointer, vp, session);
     if (angle !== null) {
-      aimRef.current = { angleRad: angle, power: 0 };
+      aimRef.current = {
+        ...aimRef.current,
+        angleRad: angle,
+      };
     }
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (event.button !== 0) {
-      return;
-    }
     const session = sessionRef.current;
     const vp = viewportRef.current;
     const pointer = getPointerCoords(event);
@@ -175,54 +179,56 @@ export function App() {
       return;
     }
 
-    const freshAngle = computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = {
-      pointerId: event.pointerId,
-      startX: pointer.x,
-      startY: pointer.y,
-      lockedAngleRad: freshAngle,
-    };
-    aimRef.current = { angleRad: freshAngle, power: 0 };
-    setPowerRatio(0);
-  };
-
-  const handlePointerCancel = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    dragRef.current = null;
-    aimRef.current = { angleRad: drag.lockedAngleRad, power: 0 };
-    setPowerRatio(0);
-  };
-
-  const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current;
-    const session = sessionRef.current;
-    if (!drag || drag.pointerId !== event.pointerId || !session) {
+    // Right click cancels direction lock
+    if (event.button === 2) {
+      if (aimRef.current.isLocked) {
+        unlockAim();
+      }
       return;
     }
 
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
+    if (event.button !== 0) {
+      return;
     }
 
+    // Step 1: Left-click while unlocked -> lock current aim direction
+    if (!aimRef.current.isLocked) {
+      const freshAngle = computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad;
+      aimRef.current = {
+        ...aimRef.current,
+        angleRad: freshAngle,
+        isLocked: true,
+      };
+      setIsAngleLocked(true);
+      return;
+    }
+
+    // Step 2: Left-click while locked -> strike with selected power
     const finalPower = aimRef.current.power;
-    const finalAngle = drag.lockedAngleRad;
-    dragRef.current = null;
-    aimRef.current = { angleRad: finalAngle, power: 0 };
-    setPowerRatio(0);
-
-    if (finalPower >= MIN_STRIKE_POWER) {
-      session.strike({ angleRad: finalAngle, power: finalPower });
-      const snap = session.getSnapshot();
-      setPhase(snap.phase);
-      setShotCount(snap.shotCount);
+    const finalAngle = aimRef.current.angleRad;
+    if (finalPower < MIN_STRIKE_POWER) {
+      return;
     }
+
+    aimRef.current = {
+      ...aimRef.current,
+      isLocked: false,
+    };
+    setIsAngleLocked(false);
+
+    session.strike({ angleRad: finalAngle, power: finalPower });
+    const snap = session.getSnapshot();
+    setPhase(snap.phase);
+    setShotCount(snap.shotCount);
+  };
+
+  const handlePowerChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const nextPower = Number(event.target.value) / 100;
+    aimRef.current = {
+      ...aimRef.current,
+      power: nextPower,
+    };
+    setPowerRatio(nextPower);
   };
 
   const handleReset = () => {
@@ -230,13 +236,30 @@ export function App() {
     if (!session) {
       return;
     }
-    dragRef.current = null;
-    aimRef.current = { angleRad: 0, power: 0 };
-    setPowerRatio(0);
+    aimRef.current = {
+      angleRad: 0,
+      power: powerRatio,
+      isLocked: false,
+    };
+    setIsAngleLocked(false);
     const snap = session.resetRack();
     setPhase(snap.phase);
     setShotCount(snap.shotCount);
   };
+
+  const statusText =
+    phase === "SIMULATING"
+      ? "球体运动中"
+      : isAngleLocked
+        ? "方向已锁定"
+        : "自由瞄准";
+
+  const statusClass =
+    phase === "SIMULATING"
+      ? "running"
+      : isAngleLocked
+        ? "locked"
+        : "ready";
 
   return (
     <div className="app-shell">
@@ -248,9 +271,7 @@ export function App() {
         </div>
 
         <div className="status-group">
-          <span className={`phase-pill ${phase === "AIMING" ? "ready" : "running"}`}>
-            {phase === "AIMING" ? "瞄准中" : "球体运动中"}
-          </span>
+          <span className={`phase-pill ${statusClass}`}>{statusText}</span>
           <span className="metric">已击杆数：{shotCount}</span>
           <button type="button" className="reset-btn" onClick={handleReset}>
             重新摆球
@@ -261,20 +282,40 @@ export function App() {
       <main className="table-stage" ref={containerRef}>
         <canvas
           ref={canvasRef}
-          className="snooker-canvas"
+          className={`snooker-canvas ${isAngleLocked ? "is-locked" : ""}`}
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
+          onContextMenu={(event) => event.preventDefault()}
         />
 
         <div className="hud-footer">
-          <span className="hint">移动鼠标瞄准 · 按住左键向后拉杆蓄力，松手出杆（拖回原位取消）</span>
-          <div className="power-meter" aria-label="出杆力度">
-            <span className="power-label">力度</span>
-            <div className="power-track">
-              <div className="power-fill" style={{ width: `${Math.round(powerRatio * 100)}%` }} />
-            </div>
+          <span className="hint">
+            {isAngleLocked
+              ? "已锁定方向：拖动力度条调好力气，再左键点击球台出杆（右键 / Esc 解锁方向）"
+              : "移动鼠标对准方向 · 左键点按球台锁定方向"}
+          </span>
+
+          <div className={`power-panel ${isAngleLocked ? "active" : ""}`}>
+            <label className="power-label" htmlFor="cue-power-slider">
+              出杆力度
+            </label>
+            <input
+              id="cue-power-slider"
+              type="range"
+              className="power-slider"
+              min={1}
+              max={100}
+              step={1}
+              value={Math.round(powerRatio * 100)}
+              onChange={handlePowerChange}
+              disabled={phase === "SIMULATING"}
+            />
+            <span className="power-value">{Math.round(powerRatio * 100)}%</span>
+            {isAngleLocked && phase === "AIMING" && (
+              <button type="button" className="unlock-btn" onClick={unlockAim}>
+                解锁方向
+              </button>
+            )}
           </div>
         </div>
       </main>
