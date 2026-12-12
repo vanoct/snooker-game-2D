@@ -1,0 +1,157 @@
+import { useEffect, useRef } from "react";
+import { clampCueTipOffset } from "../core/physics";
+import type { CueTipOffset } from "../core/types";
+
+interface CueTipControlProps {
+  readonly offset: CueTipOffset;
+  readonly disabled: boolean;
+  readonly onChange: (next: CueTipOffset) => void;
+}
+
+const DIAL_SIZE = 104;
+const DIAL_RADIUS = DIAL_SIZE / 2;
+const SAFE_RING_RADIUS = DIAL_RADIUS * 0.68;
+const KEYBOARD_STEP = 0.14;
+
+function describeTipOffset(offset: CueTipOffset): string {
+  const parts: string[] = [];
+  if (offset.y > 0.12) parts.push("高杆");
+  else if (offset.y < -0.12) parts.push("低杆");
+
+  if (offset.x < -0.12) parts.push("左塞");
+  else if (offset.x > 0.12) parts.push("右塞");
+
+  return parts.length > 0 ? parts.join(" + ") : "正中平击";
+}
+
+export function CueTipControl({ offset, disabled, onChange }: CueTipControlProps) {
+  const dialRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef<boolean>(false);
+  const offsetRef = useRef<CueTipOffset>(offset);
+  offsetRef.current = offset;
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (disabled) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      const cur = offsetRef.current;
+      let next: CueTipOffset | null = null;
+
+      if (key === "w") next = { x: cur.x, y: cur.y + KEYBOARD_STEP };
+      else if (key === "s") next = { x: cur.x, y: cur.y - KEYBOARD_STEP };
+      else if (key === "a") next = { x: cur.x - KEYBOARD_STEP, y: cur.y };
+      else if (key === "d") next = { x: cur.x + KEYBOARD_STEP, y: cur.y };
+
+      if (next !== null) {
+        event.preventDefault();
+        onChange(clampCueTipOffset(next));
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [disabled, onChange]);
+
+  const updateFromClientPoint = (clientX: number, clientY: number) => {
+    const dial = dialRef.current;
+    if (!dial || disabled) {
+      return;
+    }
+    const rect = dial.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const nx = (clientX - cx) / SAFE_RING_RADIUS;
+    // Screen +Y points down, whereas high shot (+y) is upward on the cue ball face
+    const ny = -(clientY - cy) / SAFE_RING_RADIUS;
+    onChange(clampCueTipOffset({ x: nx, y: ny }));
+  };
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || event.button !== 0) {
+      return;
+    }
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    draggingRef.current = true;
+    updateFromClientPoint(event.clientX, event.clientY);
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) {
+      return;
+    }
+    event.stopPropagation();
+    updateFromClientPoint(event.clientX, event.clientY);
+  };
+
+  const handlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) {
+      return;
+    }
+    draggingRef.current = false;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const markerLeft = DIAL_RADIUS + offset.x * SAFE_RING_RADIUS;
+  const markerTop = DIAL_RADIUS - offset.y * SAFE_RING_RADIUS;
+  const isCentered = Math.hypot(offset.x, offset.y) < 0.04;
+
+  return (
+    <div className="cue-tip-panel" aria-label="母球击球点控制">
+      <div className="cue-tip-header">
+        <span className="cue-tip-title">击球点</span>
+        <span className="cue-tip-desc">{describeTipOffset(offset)}</span>
+      </div>
+
+      <div
+        ref={dialRef}
+        className={`cue-tip-dial ${disabled ? "disabled" : ""}`}
+        style={{ width: DIAL_SIZE, height: DIAL_SIZE }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onDoubleClick={() => !disabled && onChange({ x: 0, y: 0 })}
+        title="点击或拖拽调节高低杆与左右塞（W/A/S/D 微调，双击回中）"
+      >
+        <div
+          className="cue-tip-safe-ring"
+          style={{
+            width: SAFE_RING_RADIUS * 2,
+            height: SAFE_RING_RADIUS * 2,
+          }}
+        />
+        <div className="cue-tip-crosshair-h" />
+        <div className="cue-tip-crosshair-v" />
+        <div
+          className="cue-tip-marker"
+          style={{
+            left: `${markerLeft}px`,
+            top: `${markerTop}px`,
+          }}
+        />
+      </div>
+
+      <div className="cue-tip-footer">
+        <span className="cue-tip-keys">W/A/S/D 微调</span>
+        <button
+          type="button"
+          className="cue-tip-center-btn"
+          disabled={disabled || isCentered}
+          onClick={() => onChange({ x: 0, y: 0 })}
+        >
+          回中
+        </button>
+      </div>
+    </div>
+  );
+}

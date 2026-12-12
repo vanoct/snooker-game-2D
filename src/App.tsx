@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CueTipControl } from "./components/CueTipControl";
 import { createPracticeSession } from "./core/practiceSession";
-import type { PracticeSession, SessionPhase } from "./core/types";
+import type { CueTipOffset, PracticeSession, SessionPhase } from "./core/types";
 import { canvasToWorld, computeTableViewport, type TableViewport } from "./renderer/tableLayout";
 import {
   type AimVisualState,
@@ -32,8 +33,13 @@ export function App() {
 
   const [phase, setPhase] = useState<SessionPhase>("AIMING");
   const [shotCount, setShotCount] = useState<number>(0);
+  const [pottedCount, setPottedCount] = useState<number>(0);
+  const [isCuePotted, setIsCuePotted] = useState<boolean>(false);
   const [isAngleLocked, setIsAngleLocked] = useState<boolean>(false);
   const [powerRatio, setPowerRatio] = useState<number>(DEFAULT_POWER_RATIO);
+  const [tipOffset, setTipOffset] = useState<CueTipOffset>({ x: 0, y: 0 });
+  const tipOffsetRef = useRef<CueTipOffset>(tipOffset);
+  tipOffsetRef.current = tipOffset;
 
   const unlockAim = useCallback(() => {
     aimRef.current = {
@@ -41,6 +47,17 @@ export function App() {
       isLocked: false,
     };
     setIsAngleLocked(false);
+  }, []);
+
+  const syncUiFromSnapshot = useCallback((session: PracticeSession) => {
+    const snap = session.getSnapshot();
+    const potted = snap.balls.filter((b) => b.potted && b.kind !== "cue").length;
+    const cuePotted = snap.balls.some((b) => b.kind === "cue" && b.potted);
+
+    setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
+    setShotCount((prev) => (prev === snap.shotCount ? prev : snap.shotCount));
+    setPottedCount((prev) => (prev === potted ? prev : potted));
+    setIsCuePotted((prev) => (prev === cuePotted ? prev : cuePotted));
   }, []);
 
   const rebuildCanvasSize = useCallback(() => {
@@ -99,8 +116,7 @@ export function App() {
 
       if (session && canvas && vp && staticTable) {
         const snapshot = session.step(dt);
-        setPhase((prev) => (prev === snapshot.phase ? prev : snapshot.phase));
-        setShotCount((prev) => (prev === snapshot.shotCount ? prev : snapshot.shotCount));
+        syncUiFromSnapshot(session);
 
         const ctx = canvas.getContext("2d");
         if (ctx) {
@@ -118,7 +134,7 @@ export function App() {
       observer.disconnect();
       window.removeEventListener("resize", rebuildCanvasSize);
     };
-  }, [rebuildCanvasSize]);
+  }, [rebuildCanvasSize, syncUiFromSnapshot]);
 
   const getPointerCoords = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -137,7 +153,7 @@ export function App() {
     vp: TableViewport,
     session: PracticeSession,
   ): number | null => {
-    const cueBall = session.getSnapshot().balls.find((b) => b.kind === "cue");
+    const cueBall = session.getSnapshot().balls.find((b) => b.kind === "cue" && !b.potted);
     if (!cueBall) {
       return null;
     }
@@ -175,11 +191,12 @@ export function App() {
     if (!session || !vp || !pointer) {
       return;
     }
-    if (session.getSnapshot().phase !== "AIMING") {
+    const snap = session.getSnapshot();
+    const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
+    if (snap.phase !== "AIMING" || !cueActive) {
       return;
     }
 
-    // Right click cancels direction lock
     if (event.button === 2) {
       if (aimRef.current.isLocked) {
         unlockAim();
@@ -203,7 +220,7 @@ export function App() {
       return;
     }
 
-    // Step 2: Left-click while locked -> strike with selected power
+    // Step 2: Left-click while locked -> strike with selected power and cue tip offset
     const finalPower = aimRef.current.power;
     const finalAngle = aimRef.current.angleRad;
     if (finalPower < MIN_STRIKE_POWER) {
@@ -216,10 +233,12 @@ export function App() {
     };
     setIsAngleLocked(false);
 
-    session.strike({ angleRad: finalAngle, power: finalPower });
-    const snap = session.getSnapshot();
-    setPhase(snap.phase);
-    setShotCount(snap.shotCount);
+    session.strike({
+      angleRad: finalAngle,
+      power: finalPower,
+      tipOffset: tipOffsetRef.current,
+    });
+    syncUiFromSnapshot(session);
   };
 
   const handlePowerChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -242,24 +261,28 @@ export function App() {
       isLocked: false,
     };
     setIsAngleLocked(false);
-    const snap = session.resetRack();
-    setPhase(snap.phase);
-    setShotCount(snap.shotCount);
+    setTipOffset({ x: 0, y: 0 });
+    session.resetRack();
+    syncUiFromSnapshot(session);
   };
 
   const statusText =
     phase === "SIMULATING"
       ? "球体运动中"
-      : isAngleLocked
-        ? "方向已锁定"
-        : "自由瞄准";
+      : isCuePotted
+        ? "母球落袋"
+        : isAngleLocked
+          ? "方向已锁定"
+          : "自由瞄准";
 
   const statusClass =
     phase === "SIMULATING"
       ? "running"
-      : isAngleLocked
-        ? "locked"
-        : "ready";
+      : isCuePotted
+        ? "foul"
+        : isAngleLocked
+          ? "locked"
+          : "ready";
 
   return (
     <div className="app-shell">
@@ -267,11 +290,12 @@ export function App() {
         <div className="brand">
           <span className="brand-dot" />
           <h1>2D 硬核斯诺克模拟器</h1>
-          <span className="badge">12ft 标准台 · 自由练球</span>
+          <span className="badge">12ft 标准台 · 2.5D 自旋</span>
         </div>
 
         <div className="status-group">
           <span className={`phase-pill ${statusClass}`}>{statusText}</span>
+          <span className="metric">已落袋：{pottedCount}</span>
           <span className="metric">已击杆数：{shotCount}</span>
           <button type="button" className="reset-btn" onClick={handleReset}>
             重新摆球
@@ -290,32 +314,42 @@ export function App() {
 
         <div className="hud-footer">
           <span className="hint">
-            {isAngleLocked
-              ? "已锁定方向：拖动力度条调好力气，再左键点击球台出杆（右键 / Esc 解锁方向）"
-              : "移动鼠标对准方向 · 左键点按球台锁定方向"}
+            {isCuePotted
+              ? "母球落袋 · 点击右上角「重新摆球」继续练球"
+              : isAngleLocked
+                ? "已锁定方向：调好力度与右下角击球点后，左键点击球台出杆（右键 / Esc 解锁）"
+                : "移动鼠标瞄准 · 左键锁定方向 · 右下角或 W/A/S/D 调高低杆与左右塞"}
           </span>
 
-          <div className={`power-panel ${isAngleLocked ? "active" : ""}`}>
-            <label className="power-label" htmlFor="cue-power-slider">
-              出杆力度
-            </label>
-            <input
-              id="cue-power-slider"
-              type="range"
-              className="power-slider"
-              min={1}
-              max={100}
-              step={1}
-              value={Math.round(powerRatio * 100)}
-              onChange={handlePowerChange}
-              disabled={phase === "SIMULATING"}
+          <div className="hud-right-controls">
+            <div className={`power-panel ${isAngleLocked ? "active" : ""}`}>
+              <label className="power-label" htmlFor="cue-power-slider">
+                出杆力度
+              </label>
+              <input
+                id="cue-power-slider"
+                type="range"
+                className="power-slider"
+                min={1}
+                max={100}
+                step={1}
+                value={Math.round(powerRatio * 100)}
+                onChange={handlePowerChange}
+                disabled={phase === "SIMULATING" || isCuePotted}
+              />
+              <span className="power-value">{Math.round(powerRatio * 100)}%</span>
+              {isAngleLocked && phase === "AIMING" && (
+                <button type="button" className="unlock-btn" onClick={unlockAim}>
+                  解锁方向
+                </button>
+              )}
+            </div>
+
+            <CueTipControl
+              offset={tipOffset}
+              disabled={phase === "SIMULATING" || isCuePotted}
+              onChange={setTipOffset}
             />
-            <span className="power-value">{Math.round(powerRatio * 100)}%</span>
-            {isAngleLocked && phase === "AIMING" && (
-              <button type="button" className="unlock-btn" onClick={unlockAim}>
-                解锁方向
-              </button>
-            )}
           </div>
         </div>
       </main>

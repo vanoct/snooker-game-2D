@@ -98,6 +98,12 @@ body,
   border: 1px solid rgba(56, 189, 248, 0.4);
 }
 
+.phase-pill.foul {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+}
+
 .metric {
   font-size: 13px;
   color: #cbd5e1;
@@ -143,10 +149,140 @@ body,
   right: 20px;
   bottom: 14px;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
   pointer-events: none;
+}
+
+.hud-right-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.cue-tip-panel {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  background: rgba(9, 13, 16, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 10px 12px;
+  backdrop-filter: blur(8px);
+}
+
+.cue-tip-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cue-tip-title {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.cue-tip-desc {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.cue-tip-dial {
+  position: relative;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 30%, #fcfaf3 0%, #ebe4d1 70%, #bfb59b 100%);
+  box-shadow:
+    inset 0 -6px 12px rgba(0, 0, 0, 0.25),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.cue-tip-dial.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cue-tip-safe-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1.5px dashed rgba(200, 30, 43, 0.45);
+  pointer-events: none;
+}
+
+.cue-tip-crosshair-h,
+.cue-tip-crosshair-v {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  background: rgba(15, 23, 42, 0.22);
+  pointer-events: none;
+}
+
+.cue-tip-crosshair-h {
+  width: 76%;
+  height: 1px;
+  transform: translate(-50%, -50%);
+}
+
+.cue-tip-crosshair-v {
+  width: 1px;
+  height: 76%;
+  transform: translate(-50%, -50%);
+}
+
+.cue-tip-marker {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #c81e2b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.cue-tip-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cue-tip-keys {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.cue-tip-center-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.cue-tip-center-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.cue-tip-center-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .hint {

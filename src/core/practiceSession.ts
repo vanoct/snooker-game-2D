@@ -1,10 +1,12 @@
 import { DEFAULT_PHYSICS_CONFIG, STANDARD_TABLE_DIMENSIONS } from "./config";
-import { stepPhysicsFixed, syncRollingOmega } from "./physics";
-import { createStandardOpeningRack } from "./rack";
+import { applyCueStrike, stepPhysicsFixed } from "./physics";
+import { buildTableGeometry } from "./pockets";
+import { createBallsFromPlacements, createStandardOpeningRack } from "./rack";
 import type {
   BallSnapshot,
   BallState,
   PhysicsConfig,
+  PhysicsEvent,
   PracticeSession,
   PracticeSessionOptions,
   SessionPhase,
@@ -16,7 +18,10 @@ import type {
 const DEFAULT_MAX_SETTLE_SECONDS = 60;
 
 function cloneBallSnapshot(ball: BallState): BallSnapshot {
-  return { ...ball };
+  return {
+    ...ball,
+    quat: { ...ball.quat },
+  };
 }
 
 export function createPracticeSession(
@@ -30,12 +35,21 @@ export function createPracticeSession(
     ...DEFAULT_PHYSICS_CONFIG,
     ...options.physics,
   });
+  const geometry = buildTableGeometry(table);
 
   let currentSeed = options.seed;
   let phase: SessionPhase = "AIMING";
   let shotCount = 0;
   let timeAccumulator = 0;
-  let balls: BallState[] = createStandardOpeningRack(table, physics, currentSeed);
+  let recentEvents: PhysicsEvent[] = [];
+  let shotEvents: PhysicsEvent[] = [];
+
+  const createInitialBalls = (seed: number): BallState[] =>
+    options.initialBalls
+      ? createBallsFromPlacements(options.initialBalls)
+      : createStandardOpeningRack(table, physics, seed);
+
+  let balls: BallState[] = createInitialBalls(currentSeed);
 
   const getSnapshot = (): SessionSnapshot => ({
     phase,
@@ -43,10 +57,19 @@ export function createPracticeSession(
     physics,
     balls: balls.map(cloneBallSnapshot),
     shotCount,
+    recentEvents: [...recentEvents],
+    shotEvents: [...shotEvents],
   });
 
-  const advanceFixedTick = (): void => {
-    const stillMoving = stepPhysicsFixed(balls, physics.fixedStepSeconds, table, physics);
+  const advanceFixedTick = (tickEvents: PhysicsEvent[]): void => {
+    const stillMoving = stepPhysicsFixed(
+      balls,
+      physics.fixedStepSeconds,
+      table,
+      geometry,
+      physics,
+      tickEvents,
+    );
     if (!stillMoving) {
       phase = "AIMING";
       timeAccumulator = 0;
@@ -63,45 +86,57 @@ export function createPracticeSession(
         return;
       }
 
-      const cueBall = balls.find((b) => b.kind === "cue");
+      const cueBall = balls.find((b) => b.kind === "cue" && !b.potted);
       if (!cueBall) {
         return;
       }
 
-      const clampedPower = Math.min(1, Math.max(0, shot.power));
-      const curvedPower = Math.pow(clampedPower, physics.powerCurveExponent);
-      const speed =
-        physics.minCueSpeed + (physics.maxCueSpeed - physics.minCueSpeed) * curvedPower;
-
-      cueBall.vx = Math.cos(shot.angleRad) * speed;
-      cueBall.vy = Math.sin(shot.angleRad) * speed;
-      syncRollingOmega(cueBall, table.ballRadius);
-      cueBall.omegaZ = 0;
+      const strikeEvent = applyCueStrike(
+        cueBall,
+        shot.angleRad,
+        shot.power,
+        shot.tipOffset,
+        table,
+        physics,
+      );
 
       phase = "SIMULATING";
       shotCount += 1;
       timeAccumulator = 0;
+      recentEvents = [strikeEvent];
+      shotEvents = [strikeEvent];
     },
     step(dtSeconds: number): SessionSnapshot {
       if (phase !== "SIMULATING" || !Number.isFinite(dtSeconds) || dtSeconds <= 0) {
+        recentEvents = [];
         return getSnapshot();
       }
 
+      const stepEvents: PhysicsEvent[] = [];
       timeAccumulator += dtSeconds;
       const fixedDt = physics.fixedStepSeconds;
       while (phase === "SIMULATING" && timeAccumulator + 1e-12 >= fixedDt) {
         timeAccumulator = Math.max(0, timeAccumulator - fixedDt);
-        advanceFixedTick();
+        advanceFixedTick(stepEvents);
       }
 
+      recentEvents = stepEvents;
+      if (stepEvents.length > 0) {
+        shotEvents.push(...stepEvents);
+      }
       return getSnapshot();
     },
     runUntilSettled(maxSimSeconds = DEFAULT_MAX_SETTLE_SECONDS): SessionSnapshot {
       const maxSteps = Math.ceil(maxSimSeconds / physics.fixedStepSeconds);
+      const accumulatedEvents: PhysicsEvent[] = [];
       let steps = 0;
       while (phase === "SIMULATING" && steps < maxSteps) {
-        advanceFixedTick();
+        advanceFixedTick(accumulatedEvents);
         steps += 1;
+      }
+      recentEvents = accumulatedEvents;
+      if (accumulatedEvents.length > 0) {
+        shotEvents.push(...accumulatedEvents);
       }
       return getSnapshot();
     },
@@ -109,10 +144,12 @@ export function createPracticeSession(
       if (seed !== undefined) {
         currentSeed = seed;
       }
-      balls = createStandardOpeningRack(table, physics, currentSeed);
+      balls = createInitialBalls(currentSeed);
       phase = "AIMING";
       shotCount = 0;
       timeAccumulator = 0;
+      recentEvents = [];
+      shotEvents = [];
       return getSnapshot();
     },
   };

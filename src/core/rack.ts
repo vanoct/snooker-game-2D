@@ -1,11 +1,18 @@
 import { getTableSpots } from "./config";
 import { createSeededRng } from "./prng";
-import type { BallKind, BallState, PhysicsConfig, TableDimensions } from "./types";
+import { IDENTITY_QUAT } from "./quat";
+import type {
+  BallKind,
+  BallState,
+  InitialBallPlacement,
+  PhysicsConfig,
+  TableDimensions,
+} from "./types";
 
 const RED_TRIANGLE_ROWS = 5;
 const APEX_CLEARANCE_FROM_PINK_METERS = 0.001;
 
-function createRestingBall(
+export function createRestingBall(
   id: number,
   kind: BallKind,
   points: number,
@@ -23,7 +30,15 @@ function createRestingBall(
     omegaX: 0,
     omegaY: 0,
     omegaZ: 0,
+    quat: IDENTITY_QUAT,
+    potted: false,
   };
+}
+
+export function createBallsFromPlacements(
+  placements: readonly InitialBallPlacement[],
+): BallState[] {
+  return placements.map((p) => createRestingBall(p.id, p.kind, p.points, p.x, p.y));
 }
 
 export function createStandardOpeningRack(

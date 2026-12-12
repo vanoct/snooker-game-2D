@@ -10,13 +10,40 @@ export type BallKind =
 
 export type SessionPhase = "AIMING" | "SIMULATING";
 
+export type PocketId =
+  | "top-left"
+  | "top-middle"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-middle"
+  | "bottom-right";
+
+export interface Quat {
+  readonly w: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface CueTipOffset {
+  /** Normalized horizontal offset in [-1, 1]: negative = left side, positive = right side */
+  readonly x: number;
+  /** Normalized vertical offset in [-1, 1]: negative = low/screw, positive = high/follow */
+  readonly y: number;
+}
+
 export interface TableDimensions {
   readonly width: number;
   readonly height: number;
   readonly ballRadius: number;
+  readonly ballMass: number;
   readonly baulkLineX: number;
   readonly dZoneRadius: number;
   readonly blackSpotOffsetFromTop: number;
+  readonly cornerPocketMouth: number;
+  readonly middlePocketMouth: number;
+  readonly cornerJawRadius: number;
+  readonly middleJawRadius: number;
 }
 
 export interface TableSpots {
@@ -30,9 +57,16 @@ export interface TableSpots {
 
 export interface PhysicsConfig {
   readonly gravity: number;
+  readonly slidingFriction: number;
   readonly rollingResistance: number;
+  readonly spinFriction: number;
   readonly ballBallRestitution: number;
+  readonly ballBallFriction: number;
   readonly cushionRestitution: number;
+  readonly minCushionRestitution: number;
+  readonly cushionSpeedLoss: number;
+  readonly cushionFriction: number;
+  readonly maxTipOffsetRatio: number;
   readonly minCueSpeed: number;
   readonly maxCueSpeed: number;
   readonly powerCurveExponent: number;
@@ -42,6 +76,14 @@ export interface PhysicsConfig {
   readonly rackJitterMeters: number;
   readonly fixedStepSeconds: number;
   readonly maxCollisionIterationsPerStep: number;
+}
+
+export interface InitialBallPlacement {
+  readonly id: number;
+  readonly kind: BallKind;
+  readonly points: number;
+  readonly x: number;
+  readonly y: number;
 }
 
 export interface BallState {
@@ -55,13 +97,46 @@ export interface BallState {
   omegaX: number;
   omegaY: number;
   omegaZ: number;
+  quat: Quat;
+  potted: boolean;
 }
 
 export type BallSnapshot = Readonly<BallState>;
 
+export type PhysicsEvent =
+  | {
+      readonly kind: "cue_strike";
+      readonly speed: number;
+      readonly tipOffsetX: number;
+      readonly tipOffsetY: number;
+    }
+  | {
+      readonly kind: "ball_ball";
+      readonly ballIdA: number;
+      readonly ballIdB: number;
+      readonly impulse: number;
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly kind: "cushion";
+      readonly ballId: number;
+      readonly impulse: number;
+      readonly isJaw: boolean;
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly kind: "pot";
+      readonly ballId: number;
+      readonly pocketId: PocketId;
+      readonly speed: number;
+    };
+
 export interface StrikeInput {
   readonly angleRad: number;
   readonly power: number;
+  readonly tipOffset?: CueTipOffset;
 }
 
 export interface SessionSnapshot {
@@ -70,12 +145,15 @@ export interface SessionSnapshot {
   readonly physics: PhysicsConfig;
   readonly balls: readonly BallSnapshot[];
   readonly shotCount: number;
+  readonly recentEvents: readonly PhysicsEvent[];
+  readonly shotEvents: readonly PhysicsEvent[];
 }
 
 export interface PracticeSessionOptions {
   readonly seed: number;
   readonly table?: Partial<TableDimensions>;
   readonly physics?: Partial<PhysicsConfig>;
+  readonly initialBalls?: readonly InitialBallPlacement[];
 }
 
 export interface PracticeSession {

@@ -1,15 +1,34 @@
-import type { BallState, PhysicsConfig, TableDimensions } from "./types";
+import type { CushionSegment, PocketDropZone, PocketJaw, TableGeometry } from "./pockets";
+import { integrateQuat } from "./quat";
+import type {
+  BallState,
+  CueTipOffset,
+  PhysicsConfig,
+  PhysicsEvent,
+  TableDimensions,
+} from "./types";
 
 const EPSILON = 1e-12;
-
-type CushionSide = "left" | "right" | "top" | "bottom";
+const SLIP_EPSILON = 1e-4;
 
 type CollisionEvent =
   | {
-      readonly kind: "cushion";
+      readonly kind: "pot";
       readonly time: number;
       readonly ballIndex: number;
-      readonly side: CushionSide;
+      readonly pocket: PocketDropZone;
+    }
+  | {
+      readonly kind: "segment";
+      readonly time: number;
+      readonly ballIndex: number;
+      readonly segment: CushionSegment;
+    }
+  | {
+      readonly kind: "jaw";
+      readonly time: number;
+      readonly ballIndex: number;
+      readonly jaw: PocketJaw;
     }
   | {
       readonly kind: "ball";
@@ -18,7 +37,66 @@ type CollisionEvent =
       readonly indexB: number;
     };
 
+export function clampCueTipOffset(offset?: CueTipOffset): CueTipOffset {
+  if (!offset) {
+    return { x: 0, y: 0 };
+  }
+  const rawX = Number.isFinite(offset.x) ? offset.x : 0;
+  const rawY = Number.isFinite(offset.y) ? offset.y : 0;
+  const mag = Math.hypot(rawX, rawY);
+  if (mag <= 1) {
+    return { x: rawX, y: rawY };
+  }
+  return { x: rawX / mag, y: rawY / mag };
+}
+
+export function applyCueStrike(
+  cueBall: BallState,
+  angleRad: number,
+  power: number,
+  rawTipOffset: CueTipOffset | undefined,
+  table: TableDimensions,
+  physics: PhysicsConfig,
+): PhysicsEvent {
+  const clampedPower = Math.min(1, Math.max(0, power));
+  const curvedPower = Math.pow(clampedPower, physics.powerCurveExponent);
+  const speed =
+    physics.minCueSpeed + (physics.maxCueSpeed - physics.minCueSpeed) * curvedPower;
+  const tip = clampCueTipOffset(rawTipOffset);
+
+  const dirX = Math.cos(angleRad);
+  const dirY = Math.sin(angleRad);
+  const r = table.ballRadius;
+  const maxOffsetMeters = r * physics.maxTipOffsetRatio;
+  const a = tip.x * maxOffsetMeters; // right (+) / left (-)
+  const b = tip.y * maxOffsetMeters; // top/follow (+) / bottom/screw (-)
+
+  cueBall.vx = dirX * speed;
+  cueBall.vy = dirY * speed;
+
+  // Rigid-body cue-tip impulse for flat cue (elevation = 0):
+  // Pure roll along (dirX, dirY) in right-handed (+x right, +y down, +z into table) frame
+  // has omega_roll = (+dirY, -dirX) * (speed / r).
+  // Impact at vertical offset b gives rolling spin factor = (5 * b) / (2 * r).
+  const rollSpinMag = (2.5 * b * speed) / (r * r);
+  cueBall.omegaX = dirY * rollSpinMag;
+  cueBall.omegaY = -dirX * rollSpinMag;
+
+  // Striking right side (+a) produces counter-clockwise spin viewed from above (omegaZ < 0 in +z-down frame)
+  cueBall.omegaZ = -(2.5 * a * speed) / (r * r);
+
+  return {
+    kind: "cue_strike",
+    speed,
+    tipOffsetX: tip.x,
+    tipOffsetY: tip.y,
+  };
+}
+
 export function isBallMoving(ball: BallState, physics: PhysicsConfig): boolean {
+  if (ball.potted) {
+    return false;
+  }
   const linearSpeed = Math.hypot(ball.vx, ball.vy);
   const angularSpeed = Math.hypot(ball.omegaX, ball.omegaY, ball.omegaZ);
   return (
@@ -28,7 +106,7 @@ export function isBallMoving(ball: BallState, physics: PhysicsConfig): boolean {
 }
 
 export function applySmoothSettle(ball: BallState, physics: PhysicsConfig): void {
-  if (!isBallMoving(ball, physics)) {
+  if (!ball.potted && !isBallMoving(ball, physics)) {
     ball.vx = 0;
     ball.vy = 0;
     ball.omegaX = 0;
@@ -37,17 +115,307 @@ export function applySmoothSettle(ball: BallState, physics: PhysicsConfig): void
   }
 }
 
-export function syncRollingOmega(ball: BallState, radius: number): void {
-  ball.omegaX = -ball.vy / radius;
-  ball.omegaY = ball.vx / radius;
+function applyClothDynamicsToBall(
+  ball: BallState,
+  dt: number,
+  table: TableDimensions,
+  physics: PhysicsConfig,
+): void {
+  if (ball.potted || dt <= 0) {
+    return;
+  }
+
+  const r = table.ballRadius;
+  const g = physics.gravity;
+
+  // Bottom contact point relative slip velocity in (+x right, +y down, +z into table) frame:
+  // u = v + omega x (0, 0, +r) = (vx + r*omegaY, vy - r*omegaX)
+  const ux = ball.vx + r * ball.omegaY;
+  const uy = ball.vy - r * ball.omegaX;
+  const uMag = Math.hypot(ux, uy);
+
+  let remainingRollDt = dt;
+
+  if (uMag > SLIP_EPSILON) {
+    const muS = physics.slidingFriction;
+    const tToRoll = (2 * uMag) / (7 * muS * g);
+    const slideDt = Math.min(dt, tToRoll);
+    const uHatX = ux / uMag;
+    const uHatY = uy / uMag;
+
+    ball.vx -= muS * g * uHatX * slideDt;
+    ball.vy -= muS * g * uHatY * slideDt;
+
+    const alpha = (2.5 * muS * g) / r;
+    ball.omegaX += alpha * uHatY * slideDt;
+    ball.omegaY -= alpha * uHatX * slideDt;
+
+    remainingRollDt = dt - slideDt;
+    if (remainingRollDt > EPSILON) {
+      // Snapped cleanly into pure rolling at tToRoll
+      ball.omegaX = ball.vy / r;
+      ball.omegaY = -ball.vx / r;
+    }
+  }
+
+  if (remainingRollDt > EPSILON) {
+    const speed = Math.hypot(ball.vx, ball.vy);
+    if (speed > 0) {
+      const decel = physics.rollingResistance * g;
+      const nextSpeed = Math.max(0, speed - decel * remainingRollDt);
+      const scale = nextSpeed / speed;
+      ball.vx *= scale;
+      ball.vy *= scale;
+    }
+    ball.omegaX = ball.vy / r;
+    ball.omegaY = -ball.vx / r;
+  }
+
+  // Independent horizontal side-spin (omegaZ) decay
+  if (Math.abs(ball.omegaZ) > 0) {
+    const spinDecel = (2.5 * physics.spinFriction * g) / r;
+    const deltaSpin = spinDecel * dt;
+    if (Math.abs(ball.omegaZ) <= deltaSpin) {
+      ball.omegaZ = 0;
+    } else {
+      ball.omegaZ -= Math.sign(ball.omegaZ) * deltaSpin;
+    }
+  }
 }
 
-function clampBallToTable(ball: BallState, table: TableDimensions): void {
+function advanceLinearAndQuat(balls: BallState[], dt: number): void {
+  if (dt <= 0) {
+    return;
+  }
+  for (const ball of balls) {
+    if (ball.potted) {
+      continue;
+    }
+    ball.x += ball.vx * dt;
+    ball.y += ball.vy * dt;
+    ball.quat = integrateQuat(ball.quat, ball.omegaX, ball.omegaY, ball.omegaZ, dt);
+  }
+}
+
+function solveMovingPointToCircleTOI(
+  dx: number,
+  dy: number,
+  vx: number,
+  vy: number,
+  targetRadius: number,
+  maxTime: number,
+): number | null {
+  const aQuad = vx * vx + vy * vy;
+  if (aQuad <= EPSILON) {
+    return null;
+  }
+
+  const bHalf = dx * vx + dy * vy;
+  // Must be approaching the circle center
+  if (bHalf >= -EPSILON) {
+    return null;
+  }
+
+  const cQuad = dx * dx + dy * dy - targetRadius * targetRadius;
+  if (cQuad <= 0) {
+    return 0;
+  }
+
+  const disc = bHalf * bHalf - aQuad * cQuad;
+  if (disc < 0) {
+    return null;
+  }
+
+  const t = (-bHalf - Math.sqrt(disc)) / aQuad;
+  if (t >= 0 && t <= maxTime) {
+    return t;
+  }
+  return null;
+}
+
+function findEarliestCollision(
+  balls: BallState[],
+  maxTime: number,
+  table: TableDimensions,
+  geometry: TableGeometry,
+): CollisionEvent | null {
   const r = table.ballRadius;
-  if (ball.x < r) ball.x = r;
-  else if (ball.x > table.width - r) ball.x = table.width - r;
-  if (ball.y < r) ball.y = r;
-  else if (ball.y > table.height - r) ball.y = table.height - r;
+  const diameter = 2 * r;
+
+  let earliest: CollisionEvent | null = null;
+  let bestTime = maxTime;
+
+  const consider = (candidate: CollisionEvent): void => {
+    if (candidate.time < -EPSILON || candidate.time > bestTime + EPSILON) {
+      return;
+    }
+    if (earliest === null || candidate.time < bestTime - EPSILON) {
+      earliest = candidate;
+      bestTime = Math.max(0, candidate.time);
+    }
+  };
+
+  for (let i = 0; i < balls.length; i++) {
+    const ball = balls[i];
+    if (ball.potted) {
+      continue;
+    }
+
+    // 1. Pocket drop trigger check (ball center enters pocket dropRadius)
+    for (const pocket of geometry.pockets) {
+      const dx = ball.x - pocket.x;
+      const dy = ball.y - pocket.y;
+      if (dx * dx + dy * dy <= pocket.dropRadius * pocket.dropRadius) {
+        consider({ kind: "pot", time: 0, ballIndex: i, pocket });
+        continue;
+      }
+      const tPot = solveMovingPointToCircleTOI(
+        dx,
+        dy,
+        ball.vx,
+        ball.vy,
+        pocket.dropRadius,
+        bestTime,
+      );
+      if (tPot !== null) {
+        consider({ kind: "pot", time: tPot, ballIndex: i, pocket });
+      }
+    }
+
+    // 2. Ball vs 6 straight cushion segments
+    for (const seg of geometry.segments) {
+      const vn = ball.vx * seg.nx + ball.vy * seg.ny;
+      if (vn >= -EPSILON) {
+        continue;
+      }
+
+      const signedDist = (ball.x - seg.ax) * seg.nx + (ball.y - seg.ay) * seg.ny;
+      const clearance = signedDist - r;
+      let tSeg: number;
+      if (clearance <= 0) {
+        // Only collide from the front side of the segment (within 1 ball radius thickness)
+        if (signedDist < -r) {
+          continue;
+        }
+        tSeg = 0;
+      } else {
+        tSeg = clearance / -vn;
+        if (tSeg > bestTime) {
+          continue;
+        }
+      }
+
+      // Check contact point projects strictly within segment endpoints
+      const hitX = ball.x + ball.vx * tSeg;
+      const hitY = ball.y + ball.vy * tSeg;
+      const segDx = seg.bx - seg.ax;
+      const segDy = seg.by - seg.ay;
+      const segLenSq = segDx * segDx + segDy * segDy;
+      const proj = ((hitX - seg.ax) * segDx + (hitY - seg.ay) * segDy) / segLenSq;
+      if (proj >= -1e-6 && proj <= 1 + 1e-6) {
+        consider({ kind: "segment", time: tSeg, ballIndex: i, segment: seg });
+      }
+    }
+
+    // 3. Ball vs 12 circular pocket jaws
+    for (const jaw of geometry.jaws) {
+      const tJaw = solveMovingPointToCircleTOI(
+        ball.x - jaw.x,
+        ball.y - jaw.y,
+        ball.vx,
+        ball.vy,
+        r + jaw.radius,
+        bestTime,
+      );
+      if (tJaw !== null) {
+        consider({ kind: "jaw", time: tJaw, ballIndex: i, jaw });
+      }
+    }
+  }
+
+  // 4. Ball vs Ball exact quadratic TOI
+  for (let i = 0; i < balls.length; i++) {
+    const a = balls[i];
+    if (a.potted) {
+      continue;
+    }
+    for (let j = i + 1; j < balls.length; j++) {
+      const b = balls[j];
+      if (b.potted) {
+        continue;
+      }
+      const tBall = solveMovingPointToCircleTOI(
+        b.x - a.x,
+        b.y - a.y,
+        b.vx - a.vx,
+        b.vy - a.vy,
+        diameter,
+        bestTime,
+      );
+      if (tBall !== null) {
+        consider({ kind: "ball", time: tBall, indexA: i, indexB: j });
+      }
+    }
+  }
+
+  return earliest;
+}
+
+function resolveBoundaryBounce(
+  ball: BallState,
+  nx: number,
+  ny: number,
+  isJaw: boolean,
+  table: TableDimensions,
+  physics: PhysicsConfig,
+  events: PhysicsEvent[],
+): void {
+  const vn = ball.vx * nx + ball.vy * ny;
+  if (vn >= 0) {
+    return;
+  }
+
+  const r = table.ballRadius;
+  // Tangent unit vector 90 deg clockwise from inward normal in (+x right, +y down) frame: n x t = +k
+  const tx = -ny;
+  const ty = nx;
+
+  const impactSpeed = -vn;
+  const e = Math.max(
+    physics.minCushionRestitution,
+    physics.cushionRestitution - physics.cushionSpeedLoss * impactSpeed,
+  );
+
+  // Normal impulse per unit mass
+  const jn = (1 + e) * impactSpeed;
+
+  // Cushion contact point relative to ball center is r_c = -r * n
+  // Tangential surface velocity along t: v_surf_t = v·t + (omega x (-r*n))·t = v·t - r * omegaZ
+  const vt = ball.vx * tx + ball.vy * ty;
+  const vSurfT = vt - r * ball.omegaZ;
+
+  // Effective tangential inverse mass for solid sphere against immovable rail is 1 + 5/2 = 7/2
+  const jtStick = -(2 / 7) * vSurfT;
+  const maxJt = physics.cushionFriction * jn;
+  const jt = Math.max(-maxJt, Math.min(maxJt, jtStick));
+
+  ball.vx += jn * nx + jt * tx;
+  ball.vy += jn * ny + jt * ty;
+  ball.omegaZ -= (2.5 * jt) / r;
+
+  // Slight damping of normal rolling spin on high-nose cushion compression
+  const rollNormalDot = ball.omegaX * tx + ball.omegaY * ty;
+  ball.omegaX -= 0.2 * rollNormalDot * tx;
+  ball.omegaY -= 0.2 * rollNormalDot * ty;
+
+  events.push({
+    kind: "cushion",
+    ballId: ball.id,
+    impulse: table.ballMass * jn,
+    isJaw,
+    x: ball.x - nx * r,
+    y: ball.y - ny * r,
+  });
 }
 
 function separatePairIfOverlapping(
@@ -68,131 +436,9 @@ function separatePairIfOverlapping(
     a.y -= ny * push;
     b.x += nx * push;
     b.y += ny * push;
-    clampBallToTable(a, table);
-    clampBallToTable(b, table);
   }
 
   return { nx, ny };
-}
-
-function applyRollingFriction(
-  balls: BallState[],
-  dt: number,
-  table: TableDimensions,
-  physics: PhysicsConfig,
-): void {
-  const decel = physics.rollingResistance * physics.gravity;
-  if (decel <= 0 || dt <= 0) {
-    return;
-  }
-
-  for (const ball of balls) {
-    const speed = Math.hypot(ball.vx, ball.vy);
-    if (speed <= 0) {
-      continue;
-    }
-    const nextSpeed = Math.max(0, speed - decel * dt);
-    const scale = nextSpeed / speed;
-    ball.vx *= scale;
-    ball.vy *= scale;
-    syncRollingOmega(ball, table.ballRadius);
-  }
-}
-
-function advanceLinearPositions(balls: BallState[], dt: number): void {
-  if (dt <= 0) {
-    return;
-  }
-  for (const ball of balls) {
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
-  }
-}
-
-function findEarliestCollision(
-  balls: BallState[],
-  maxTime: number,
-  table: TableDimensions,
-): CollisionEvent | null {
-  const r = table.ballRadius;
-  const minX = r;
-  const maxX = table.width - r;
-  const minY = r;
-  const maxY = table.height - r;
-  const diameter = 2 * r;
-  const diameterSq = diameter * diameter;
-
-  let earliest: CollisionEvent | null = null;
-  let bestTime = maxTime;
-
-  const consider = (candidate: CollisionEvent): void => {
-    if (candidate.time < -EPSILON || candidate.time > bestTime + EPSILON) {
-      return;
-    }
-    if (earliest === null || candidate.time < bestTime - EPSILON) {
-      earliest = candidate;
-      bestTime = Math.max(0, candidate.time);
-    }
-  };
-
-  // 1. Ball vs straight cushions
-  for (let i = 0; i < balls.length; i++) {
-    const b = balls[i];
-    if (b.vx < -EPSILON) {
-      const t = b.x <= minX ? 0 : (minX - b.x) / b.vx;
-      consider({ kind: "cushion", time: t, ballIndex: i, side: "left" });
-    } else if (b.vx > EPSILON) {
-      const t = b.x >= maxX ? 0 : (maxX - b.x) / b.vx;
-      consider({ kind: "cushion", time: t, ballIndex: i, side: "right" });
-    }
-
-    if (b.vy < -EPSILON) {
-      const t = b.y <= minY ? 0 : (minY - b.y) / b.vy;
-      consider({ kind: "cushion", time: t, ballIndex: i, side: "top" });
-    } else if (b.vy > EPSILON) {
-      const t = b.y >= maxY ? 0 : (maxY - b.y) / b.vy;
-      consider({ kind: "cushion", time: t, ballIndex: i, side: "bottom" });
-    }
-  }
-
-  // 2. Ball vs Ball exact quadratic TOI
-  for (let i = 0; i < balls.length; i++) {
-    const a = balls[i];
-    for (let j = i + 1; j < balls.length; j++) {
-      const b = balls[j];
-      const dvx = b.vx - a.vx;
-      const dvy = b.vy - a.vy;
-      const aQuad = dvx * dvx + dvy * dvy;
-      if (aQuad <= EPSILON) {
-        continue;
-      }
-
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const bHalf = dx * dvx + dy * dvy;
-      if (bHalf >= -EPSILON) {
-        continue;
-      }
-
-      const cQuad = dx * dx + dy * dy - diameterSq;
-      if (cQuad <= 0) {
-        consider({ kind: "ball", time: 0, indexA: i, indexB: j });
-        continue;
-      }
-
-      const disc = bHalf * bHalf - aQuad * cQuad;
-      if (disc < 0) {
-        continue;
-      }
-
-      const t = (-bHalf - Math.sqrt(disc)) / aQuad;
-      if (t >= 0 && t <= bestTime) {
-        consider({ kind: "ball", time: t, indexA: i, indexB: j });
-      }
-    }
-  }
-
-  return earliest;
 }
 
 function resolveCollision(
@@ -200,60 +446,167 @@ function resolveCollision(
   event: CollisionEvent,
   table: TableDimensions,
   physics: PhysicsConfig,
+  events: PhysicsEvent[],
 ): void {
   const r = table.ballRadius;
 
-  if (event.kind === "cushion") {
+  if (event.kind === "pot") {
     const ball = balls[event.ballIndex];
-    const e = physics.cushionRestitution;
-    switch (event.side) {
-      case "left":
-        ball.x = r;
-        if (ball.vx < 0) ball.vx = -ball.vx * e;
-        break;
-      case "right":
-        ball.x = table.width - r;
-        if (ball.vx > 0) ball.vx = -ball.vx * e;
-        break;
-      case "top":
-        ball.y = r;
-        if (ball.vy < 0) ball.vy = -ball.vy * e;
-        break;
-      case "bottom":
-        ball.y = table.height - r;
-        if (ball.vy > 0) ball.vy = -ball.vy * e;
-        break;
-    }
-    syncRollingOmega(ball, r);
+    const speed = Math.hypot(ball.vx, ball.vy);
+    ball.potted = true;
+    ball.vx = 0;
+    ball.vy = 0;
+    ball.omegaX = 0;
+    ball.omegaY = 0;
+    ball.omegaZ = 0;
+    events.push({
+      kind: "pot",
+      ballId: ball.id,
+      pocketId: event.pocket.id,
+      speed,
+    });
     return;
   }
 
+  if (event.kind === "segment") {
+    const ball = balls[event.ballIndex];
+    const seg = event.segment;
+    const signedDist = (ball.x - seg.ax) * seg.nx + (ball.y - seg.ay) * seg.ny;
+    if (signedDist < r) {
+      const push = r - signedDist;
+      ball.x += seg.nx * push;
+      ball.y += seg.ny * push;
+    }
+    resolveBoundaryBounce(ball, seg.nx, seg.ny, false, table, physics, events);
+    return;
+  }
+
+  if (event.kind === "jaw") {
+    const ball = balls[event.ballIndex];
+    const jaw = event.jaw;
+    const dx = ball.x - jaw.x;
+    const dy = ball.y - jaw.y;
+    const dist = Math.hypot(dx, dy);
+    const nx = dist > EPSILON ? dx / dist : 1;
+    const ny = dist > EPSILON ? dy / dist : 0;
+    const minDist = r + jaw.radius;
+    if (dist < minDist) {
+      ball.x = jaw.x + nx * minDist;
+      ball.y = jaw.y + ny * minDist;
+    }
+    resolveBoundaryBounce(ball, nx, ny, true, table, physics, events);
+    return;
+  }
+
+  // Ball-Ball collision with normal restitution and Coulomb tangential gear throw (CIT + SIT)
   const a = balls[event.indexA];
   const b = balls[event.indexB];
   const { nx, ny } = separatePairIfOverlapping(a, b, table);
 
   const relVn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-  if (relVn < 0) {
-    const impulse = -((1 + physics.ballBallRestitution) * relVn) * 0.5;
-    a.vx -= impulse * nx;
-    a.vy -= impulse * ny;
-    b.vx += impulse * nx;
-    b.vy += impulse * ny;
-    syncRollingOmega(a, r);
-    syncRollingOmega(b, r);
+  if (relVn >= 0) {
+    return;
   }
+
+  // Normal impulse per unit mass (equal mass balls)
+  const jn = -((1 + physics.ballBallRestitution) * relVn) * 0.5;
+  a.vx -= jn * nx;
+  a.vy -= jn * ny;
+  b.vx += jn * nx;
+  b.vy += jn * ny;
+
+  // Tangential gear throw: t = (-ny, nx) so n x t = +k
+  const tx = -ny;
+  const ty = nx;
+  // Relative tangential surface velocity of B relative to A at contact point:
+  // v_A,t = v_A·t + r * omegaZ_A ; v_B,t = v_B·t - r * omegaZ_B
+  const relVt = (b.vx - a.vx) * tx + (b.vy - a.vy) * ty - r * (a.omegaZ + b.omegaZ);
+  // Two solid spheres effective inverse tangential mass: 2 + 5 = 7
+  const jtStick = -relVt / 7;
+  const maxJt = physics.ballBallFriction * jn;
+  const jt = Math.max(-maxJt, Math.min(maxJt, jtStick));
+
+  a.vx -= jt * tx;
+  a.vy -= jt * ty;
+  b.vx += jt * tx;
+  b.vy += jt * ty;
+
+  const deltaSpin = (2.5 * jt) / r;
+  a.omegaZ -= deltaSpin;
+  b.omegaZ -= deltaSpin;
+
+  events.push({
+    kind: "ball_ball",
+    ballIdA: a.id,
+    ballIdB: b.id,
+    impulse: table.ballMass * jn,
+    x: (a.x + b.x) * 0.5,
+    y: (a.y + b.y) * 0.5,
+  });
 }
 
-function enforceBoundsAndSeparation(
+function enforceSeparationAndPockets(
   balls: BallState[],
   table: TableDimensions,
+  geometry: TableGeometry,
+  events: PhysicsEvent[],
 ): void {
+  const r = table.ballRadius;
+
   for (const ball of balls) {
-    clampBallToTable(ball, table);
+    if (ball.potted) {
+      continue;
+    }
+
+    for (const pocket of geometry.pockets) {
+      const dx = ball.x - pocket.x;
+      const dy = ball.y - pocket.y;
+      if (dx * dx + dy * dy <= pocket.dropRadius * pocket.dropRadius) {
+        const speed = Math.hypot(ball.vx, ball.vy);
+        ball.potted = true;
+        ball.vx = 0;
+        ball.vy = 0;
+        ball.omegaX = 0;
+        ball.omegaY = 0;
+        ball.omegaZ = 0;
+        events.push({ kind: "pot", ballId: ball.id, pocketId: pocket.id, speed });
+        break;
+      }
+    }
+    if (ball.potted) {
+      continue;
+    }
+
+    for (const jaw of geometry.jaws) {
+      const dx = ball.x - jaw.x;
+      const dy = ball.y - jaw.y;
+      const dist = Math.hypot(dx, dy);
+      const minDist = r + jaw.radius;
+      if (dist < minDist - 1e-9 && dist > EPSILON) {
+        ball.x = jaw.x + (dx / dist) * minDist;
+        ball.y = jaw.y + (dy / dist) * minDist;
+      }
+    }
+
+    for (const seg of geometry.segments) {
+      const segDx = seg.bx - seg.ax;
+      const segDy = seg.by - seg.ay;
+      const segLenSq = segDx * segDx + segDy * segDy;
+      const proj = ((ball.x - seg.ax) * segDx + (ball.y - seg.ay) * segDy) / segLenSq;
+      if (proj >= 0 && proj <= 1) {
+        const signedDist = (ball.x - seg.ax) * seg.nx + (ball.y - seg.ay) * seg.ny;
+        if (signedDist < r - 1e-9 && signedDist > -r) {
+          ball.x += seg.nx * (r - signedDist);
+          ball.y += seg.ny * (r - signedDist);
+        }
+      }
+    }
   }
 
   for (let i = 0; i < balls.length; i++) {
+    if (balls[i].potted) continue;
     for (let j = i + 1; j < balls.length; j++) {
+      if (balls[j].potted) continue;
       separatePairIfOverlapping(balls[i], balls[j], table);
     }
   }
@@ -263,33 +616,38 @@ export function stepPhysicsFixed(
   balls: BallState[],
   dt: number,
   table: TableDimensions,
+  geometry: TableGeometry,
   physics: PhysicsConfig,
+  events: PhysicsEvent[],
 ): boolean {
-  // Strang operator splitting: half-step friction -> exact linear TOI event sweep -> half-step friction
-  applyRollingFriction(balls, dt * 0.5, table, physics);
+  // Strang operator splitting: half-step 3D cloth dynamics -> exact TOI event sweep -> half-step 3D cloth dynamics
+  for (const ball of balls) {
+    applyClothDynamicsToBall(ball, dt * 0.5, table, physics);
+  }
 
   let remaining = dt;
   let iterations = 0;
 
   while (remaining > EPSILON && iterations < physics.maxCollisionIterationsPerStep) {
-    const event = findEarliestCollision(balls, remaining, table);
+    const event = findEarliestCollision(balls, remaining, table, geometry);
     if (event === null) {
-      advanceLinearPositions(balls, remaining);
+      advanceLinearAndQuat(balls, remaining);
       remaining = 0;
       break;
     }
 
     const advanceTime = Math.max(0, Math.min(remaining, event.time));
-    advanceLinearPositions(balls, advanceTime);
-    resolveCollision(balls, event, table, physics);
+    advanceLinearAndQuat(balls, advanceTime);
+    resolveCollision(balls, event, table, physics, events);
     remaining -= advanceTime;
     iterations += 1;
   }
 
-  // Never blind-advance unsimulated remaining time if the collision cap is reached,
-  // preserving strict zero-tunneling invariants on dense break impacts.
-  applyRollingFriction(balls, dt * 0.5, table, physics);
-  enforceBoundsAndSeparation(balls, table);
+  for (const ball of balls) {
+    applyClothDynamicsToBall(ball, dt * 0.5, table, physics);
+  }
+
+  enforceSeparationAndPockets(balls, table, geometry, events);
 
   for (const ball of balls) {
     applySmoothSettle(ball, physics);

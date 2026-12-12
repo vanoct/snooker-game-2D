@@ -1,18 +1,24 @@
 import type { PhysicsConfig, TableDimensions, TableSpots } from "./types";
 
 /**
- * Standard 12ft full-size WPBSA snooker table dimensions in SI units (meters).
- * Coordinate origin (0, 0) is the top-left inner cushion corner:
+ * Standard 12ft full-size WPBSA snooker table dimensions in SI units (meters, kilograms).
+ * Right-handed 3D coordinate frame:
  * - +x points from baulk cushion (0) toward top cushion (width)
  * - +y points downward across the table (0 to height)
+ * - +z points downward into the table surface
  */
 export const STANDARD_TABLE_DIMENSIONS: TableDimensions = Object.freeze({
   width: 3.569,
   height: 1.778,
   ballRadius: 0.02625,
+  ballMass: 0.14,
   baulkLineX: 0.737,
   dZoneRadius: 0.292,
   blackSpotOffsetFromTop: 0.324,
+  cornerPocketMouth: 0.088,
+  middlePocketMouth: 0.092,
+  cornerJawRadius: 0.045,
+  middleJawRadius: 0.06,
 });
 
 export function getTableSpots(table: TableDimensions): TableSpots {
@@ -32,15 +38,23 @@ export function getTableSpots(table: TableDimensions): TableSpots {
 }
 
 /**
- * Centralized tunable physics constants for feel calibration and regression testing.
+ * Centralized tunable physics constants referencing published snooker baize,
+ * Aramith 1G phenolic resin ball, and Northern Rubber cushion measurements.
  */
 export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = Object.freeze({
   gravity: 9.81,
-  rollingResistance: 0.028,
-  ballBallRestitution: 0.92,
-  cushionRestitution: 0.72,
-  minCueSpeed: 0.15,
-  maxCueSpeed: 5.2,
+  slidingFriction: 0.2,
+  rollingResistance: 0.017,
+  spinFriction: 0.044,
+  ballBallRestitution: 0.93,
+  ballBallFriction: 0.065,
+  cushionRestitution: 0.78,
+  minCushionRestitution: 0.58,
+  cushionSpeedLoss: 0.025,
+  cushionFriction: 0.24,
+  maxTipOffsetRatio: 0.65,
+  minCueSpeed: 0.18,
+  maxCueSpeed: 5.8,
   powerCurveExponent: 1.5,
   linearSettleSpeed: 0.005,
   angularSettleSpeed: 0.1,
