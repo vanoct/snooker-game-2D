@@ -4,6 +4,8 @@ import { rotateVectorByQuat } from "../core/quat";
 import type { BallKind, BallSnapshot, SessionSnapshot, TableDimensions } from "../core/types";
 import { type TableViewport, worldToCanvas } from "./tableLayout";
 
+export type CueBallStyle = "classic" | "pro-cup";
+
 export interface AimVisualState {
   readonly angleRad: number;
   readonly power: number;
@@ -567,6 +569,7 @@ function drawBall(
   ball: BallSnapshot,
   radiusPx: number,
   vp: TableViewport,
+  cueBallStyle: CueBallStyle,
 ): void {
   if (ball.potted) {
     return;
@@ -599,8 +602,8 @@ function drawBall(
   ctx.fillStyle = bodyGrad;
   ctx.fill();
 
-  // 6-red-dot Aramith Pro Cup training cue ball driven by 3D quaternion attitude
-  if (ball.kind === "cue") {
+  // Optional 6-red-dot Aramith Pro Cup training cue ball driven by 3D quaternion attitude
+  if (ball.kind === "cue" && cueBallStyle === "pro-cup") {
     drawProCupCueDots(ctx, ball, pos.x, pos.y, radiusPx);
   }
 
@@ -691,6 +694,7 @@ export function renderTableFrame(
   vp: TableViewport,
   snapshot: SessionSnapshot,
   aim: AimVisualState,
+  cueBallStyle: CueBallStyle = "classic",
 ): void {
   ctx.save();
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
@@ -700,7 +704,7 @@ export function renderTableFrame(
 
   const radiusPx = snapshot.table.ballRadius * vp.scale;
   for (const ball of snapshot.balls) {
-    drawBall(ctx, ball, radiusPx, vp);
+    drawBall(ctx, ball, radiusPx, vp, cueBallStyle);
   }
 
   if (snapshot.phase === "AIMING") {

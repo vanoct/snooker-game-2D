@@ -5,6 +5,7 @@ import type { CueTipOffset, PracticeSession, SessionPhase } from "./core/types";
 import { canvasToWorld, computeTableViewport, type TableViewport } from "./renderer/tableLayout";
 import {
   type AimVisualState,
+  type CueBallStyle,
   createStaticTableCanvas,
   renderTableFrame,
 } from "./renderer/tableRenderer";
@@ -38,8 +39,11 @@ export function App() {
   const [isAngleLocked, setIsAngleLocked] = useState<boolean>(false);
   const [powerRatio, setPowerRatio] = useState<number>(DEFAULT_POWER_RATIO);
   const [tipOffset, setTipOffset] = useState<CueTipOffset>({ x: 0, y: 0 });
+  const [cueBallStyle, setCueBallStyle] = useState<CueBallStyle>("classic");
   const tipOffsetRef = useRef<CueTipOffset>(tipOffset);
   tipOffsetRef.current = tipOffset;
+  const cueBallStyleRef = useRef<CueBallStyle>(cueBallStyle);
+  cueBallStyleRef.current = cueBallStyle;
 
   const unlockAim = useCallback(() => {
     aimRef.current = {
@@ -120,7 +124,7 @@ export function App() {
 
         const ctx = canvas.getContext("2d");
         if (ctx) {
-          renderTableFrame(ctx, staticTable, vp, snapshot, aimRef.current);
+          renderTableFrame(ctx, staticTable, vp, snapshot, aimRef.current, cueBallStyleRef.current);
         }
       }
 
@@ -290,6 +294,22 @@ export function App() {
           <span className={`phase-pill ${statusBadge.className}`}>{statusBadge.text}</span>
           <span className="metric">已落袋：{pottedCount}</span>
           <span className="metric">已击杆数：{shotCount}</span>
+          <div className="segmented-toggle" role="group" aria-label="母球样式">
+            <button
+              type="button"
+              className={`seg-btn ${cueBallStyle === "classic" ? "active" : ""}`}
+              onClick={() => setCueBallStyle("classic")}
+            >
+              纯白母球
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${cueBallStyle === "pro-cup" ? "active" : ""}`}
+              onClick={() => setCueBallStyle("pro-cup")}
+            >
+              6红点训练球
+            </button>
+          </div>
           <button type="button" className="reset-btn" onClick={handleReset}>
             重新摆球
           </button>
