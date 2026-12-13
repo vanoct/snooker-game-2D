@@ -28,14 +28,14 @@ const BALL_COLORS: Record<
   BallKind,
   { readonly highlight: string; readonly base: string; readonly shade: string; readonly rim: string }
 > = {
-  cue: { highlight: "#ffffff", base: "#f4efe2", shade: "#b8ae96", rim: "#867f6d" },
-  red: { highlight: "#ee3b49", base: "#c01826", shade: "#5e0810", rim: "#350408" },
-  yellow: { highlight: "#ffe052", base: "#eab810", shade: "#8c6200", rim: "#523800" },
-  green: { highlight: "#22b365", base: "#107c43", shade: "#063b1e", rim: "#032211" },
-  brown: { highlight: "#b36234", base: "#7e3d1a", shade: "#3c1908", rim: "#220d03" },
-  blue: { highlight: "#4486f5", base: "#1956c2", shade: "#0a2762", rim: "#051436" },
-  pink: { highlight: "#f995bf", base: "#e55e96", shade: "#84224c", rim: "#4d112b" },
-  black: { highlight: "#4b5059", base: "#1d1f24", shade: "#08090c", rim: "#020203" },
+  cue: { highlight: "#ffffff", base: "#fbf8f0", shade: "#dcd4c0", rim: "#b6ad98" },
+  red: { highlight: "#ff5c66", base: "#dc202c", shade: "#96101a", rim: "#63080f" },
+  yellow: { highlight: "#fff080", base: "#f8cb1a", shade: "#c69206", rim: "#8a6200" },
+  green: { highlight: "#3ad680", base: "#169c54", shade: "#0c6233", rim: "#073d1f" },
+  brown: { highlight: "#cc7a48", base: "#9a4e24", shade: "#632d10", rim: "#3f1a07" },
+  blue: { highlight: "#62a0ff", base: "#226ae0", shade: "#12429c", rim: "#0a2863" },
+  pink: { highlight: "#ffd9ea", base: "#ff8ab8", shade: "#dc558c", rim: "#ad3568" },
+  black: { highlight: "#5a606b", base: "#24272e", shade: "#101216", rim: "#050608" },
 };
 
 const PRO_CUP_DOT_POLES: readonly (readonly [number, number, number])[] = [
@@ -638,13 +638,13 @@ function drawBall(
   ctx.fillStyle = contactGrad;
   ctx.fill();
 
-  // 3. 3D sphere shading with smooth limb darkening toward the contact rim
-  const lightX = pos.x - relX * radiusPx * 0.12 - radiusPx * 0.18;
-  const lightY = pos.y - relY * radiusPx * 0.12 - radiusPx * 0.22;
-  const bodyGrad = ctx.createRadialGradient(lightX, lightY, radiusPx * 0.06, pos.x, pos.y, radiusPx);
+  // 3. 3D sphere shading keeping vibrant true ball color across the crown with gentle outer rim shading
+  const lightX = pos.x - relX * radiusPx * 0.1 - radiusPx * 0.16;
+  const lightY = pos.y - relY * radiusPx * 0.1 - radiusPx * 0.18;
+  const bodyGrad = ctx.createRadialGradient(lightX, lightY, radiusPx * 0.08, pos.x, pos.y, radiusPx);
   bodyGrad.addColorStop(0, palette.highlight);
-  bodyGrad.addColorStop(0.32, palette.base);
-  bodyGrad.addColorStop(0.76, palette.shade);
+  bodyGrad.addColorStop(0.62, palette.base);
+  bodyGrad.addColorStop(0.88, palette.shade);
   bodyGrad.addColorStop(1, palette.rim);
 
   ctx.beginPath();
@@ -652,20 +652,20 @@ function drawBall(
   ctx.fillStyle = bodyGrad;
   ctx.fill();
 
-  // Subtle green baize bounce light near the lower perimeter
+  // Very subtle green baize bounce light near the lower perimeter without muddying ball hue
   ctx.save();
   ctx.beginPath();
   ctx.arc(pos.x, pos.y, radiusPx, 0, Math.PI * 2);
   ctx.clip();
   const bounceGrad = ctx.createRadialGradient(
     pos.x,
-    pos.y + radiusPx * 0.65,
+    pos.y + radiusPx * 0.72,
     radiusPx * 0.1,
     pos.x,
-    pos.y + radiusPx * 0.5,
-    radiusPx * 0.85,
+    pos.y + radiusPx * 0.6,
+    radiusPx * 0.75,
   );
-  bounceGrad.addColorStop(0, "rgba(26, 132, 76, 0.16)");
+  bounceGrad.addColorStop(0, "rgba(26, 132, 76, 0.06)");
   bounceGrad.addColorStop(1, "rgba(26, 132, 76, 0)");
   ctx.fillStyle = bounceGrad;
   ctx.fillRect(pos.x - radiusPx, pos.y - radiusPx, radiusPx * 2, radiusPx * 2);
