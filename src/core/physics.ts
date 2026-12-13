@@ -240,7 +240,7 @@ function advanceLinearAndQuat(balls: BallState[], dt: number): void {
   }
 }
 
-function solveMovingPointToCircleTOI(
+export function solveMovingPointToCircleTOI(
   dx: number,
   dy: number,
   vx: number,
@@ -271,6 +271,47 @@ function solveMovingPointToCircleTOI(
   const t = (-bHalf - Math.sqrt(disc)) / aQuad;
   if (t >= 0 && t <= maxTime) {
     return t;
+  }
+  return null;
+}
+
+export function solveMovingPointToSegmentTOI(
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  seg: CushionSegment,
+  ballRadius: number,
+  maxTime: number,
+): number | null {
+  const vn = vx * seg.nx + vy * seg.ny;
+  if (vn >= -EPSILON) {
+    return null;
+  }
+
+  const signedDist = (x - seg.ax) * seg.nx + (y - seg.ay) * seg.ny;
+  const clearance = signedDist - ballRadius;
+  let tSeg: number;
+  if (clearance <= 0) {
+    if (signedDist < -ballRadius) {
+      return null;
+    }
+    tSeg = 0;
+  } else {
+    tSeg = clearance / -vn;
+    if (tSeg > maxTime) {
+      return null;
+    }
+  }
+
+  const hitX = x + vx * tSeg;
+  const hitY = y + vy * tSeg;
+  const segDx = seg.bx - seg.ax;
+  const segDy = seg.by - seg.ay;
+  const segLenSq = segDx * segDx + segDy * segDy;
+  const proj = ((hitX - seg.ax) * segDx + (hitY - seg.ay) * segDy) / segLenSq;
+  if (proj >= -1e-6 && proj <= 1 + 1e-6) {
+    return tSeg;
   }
   return null;
 }
@@ -326,33 +367,8 @@ function findEarliestCollision(
 
     // 2. Ball vs 6 straight cushion segments
     for (const seg of geometry.segments) {
-      const vn = ball.vx * seg.nx + ball.vy * seg.ny;
-      if (vn >= -EPSILON) {
-        continue;
-      }
-
-      const signedDist = (ball.x - seg.ax) * seg.nx + (ball.y - seg.ay) * seg.ny;
-      const clearance = signedDist - r;
-      let tSeg: number;
-      if (clearance <= 0) {
-        if (signedDist < -r) {
-          continue;
-        }
-        tSeg = 0;
-      } else {
-        tSeg = clearance / -vn;
-        if (tSeg > bestTime) {
-          continue;
-        }
-      }
-
-      const hitX = ball.x + ball.vx * tSeg;
-      const hitY = ball.y + ball.vy * tSeg;
-      const segDx = seg.bx - seg.ax;
-      const segDy = seg.by - seg.ay;
-      const segLenSq = segDx * segDx + segDy * segDy;
-      const proj = ((hitX - seg.ax) * segDx + (hitY - seg.ay) * segDy) / segLenSq;
-      if (proj >= -1e-6 && proj <= 1 + 1e-6) {
+      const tSeg = solveMovingPointToSegmentTOI(ball.x, ball.y, ball.vx, ball.vy, seg, r, bestTime);
+      if (tSeg !== null) {
         consider({ kind: "segment", time: tSeg, ballIndex: i, segment: seg });
       }
     }

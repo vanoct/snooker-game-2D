@@ -1,10 +1,18 @@
 import { getTableSpots } from "../core/config";
 import { buildTableGeometry } from "../core/pockets";
 import { rotateVectorByQuat } from "../core/quat";
-import type { BallKind, BallSnapshot, SessionSnapshot, TableDimensions } from "../core/types";
+import type {
+  AimPreview,
+  BallKind,
+  BallSnapshot,
+  SessionSnapshot,
+  TableDimensions,
+} from "../core/types";
+import { applyCameraTransform, type CameraState } from "./camera";
 import { type TableViewport, worldToCanvas } from "./tableLayout";
 
 export type CueBallStyle = "classic" | "pro-cup";
+export type GuidelineLevel = "practice" | "standard" | "hardcore";
 
 export interface CushionImpactVisual {
   readonly ballId: number;
@@ -22,6 +30,8 @@ export interface AimVisualState {
   readonly angleRad: number;
   readonly power: number;
   readonly isLocked: boolean;
+  readonly guidelineLevel: GuidelineLevel;
+  readonly preview: AimPreview | null;
 }
 
 const BALL_COLORS: Record<
@@ -726,30 +736,140 @@ function drawBall(
   ctx.stroke();
 }
 
+const STANDARD_GUIDE_MAX_METERS = 0.45;
+const OBJECT_SEPARATION_LINE_METERS = 0.78;
+const CUE_TANGENT_LINE_METERS = 0.36;
+const CUSHION_REFLECT_LINE_METERS = 0.34;
+
+function drawGuidelines(
+  ctx: CanvasRenderingContext2D,
+  cueBall: BallSnapshot,
+  radiusPx: number,
+  vp: TableViewport,
+  aim: AimVisualState,
+  zoom: number,
+): void {
+  if (aim.guidelineLevel === "hardcore") {
+    return;
+  }
+
+  const origin = worldToCanvas(cueBall.x, cueBall.y, vp);
+  const dirX = Math.cos(aim.angleRad);
+  const dirY = Math.sin(aim.angleRad);
+  const preview = aim.preview;
+  const invZoom = 1 / Math.max(1, zoom);
+
+  const primaryColor = aim.isLocked ? "rgba(250, 204, 21, 0.88)" : "rgba(255, 255, 255, 0.68)";
+  const ghostStroke = aim.isLocked ? "rgba(250, 204, 21, 0.9)" : "rgba(255, 255, 255, 0.76)";
+
+  // 1. Primary cue line
+  const maxMeters =
+    aim.guidelineLevel === "standard"
+      ? Math.min(STANDARD_GUIDE_MAX_METERS, preview?.travelDistance ?? STANDARD_GUIDE_MAX_METERS)
+      : (preview?.travelDistance ?? 2.5);
+  const lineEndWorldX = cueBall.x + dirX * maxMeters;
+  const lineEndWorldY = cueBall.y + dirY * maxMeters;
+  const lineEnd = worldToCanvas(lineEndWorldX, lineEndWorldY, vp);
+
+  ctx.save();
+  ctx.setLineDash(aim.isLocked ? [7 * invZoom, 4 * invZoom] : [5 * invZoom, 5 * invZoom]);
+  ctx.strokeStyle = primaryColor;
+  ctx.lineWidth = (aim.isLocked ? 1.7 : 1.35) * invZoom;
+  ctx.beginPath();
+  ctx.moveTo(origin.x + dirX * (radiusPx + 2 * invZoom), origin.y + dirY * (radiusPx + 2 * invZoom));
+  ctx.lineTo(lineEnd.x, lineEnd.y);
+  ctx.stroke();
+
+  if (!preview) {
+    ctx.restore();
+    return;
+  }
+
+  // 2. Ghost Ball circle (shown in both practice and standard tiers)
+  const ghost = worldToCanvas(preview.ghostX, preview.ghostY, vp);
+  ctx.setLineDash([4 * invZoom, 3 * invZoom]);
+  ctx.strokeStyle = ghostStroke;
+  ctx.lineWidth = 1.35 * invZoom;
+  ctx.beginPath();
+  ctx.arc(ghost.x, ghost.y, radiusPx, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Tiny center dot inside the Ghost Ball
+  ctx.setLineDash([]);
+  ctx.fillStyle = ghostStroke;
+  ctx.beginPath();
+  ctx.arc(ghost.x, ghost.y, Math.max(1.5, 2.2 * invZoom), 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3. Practice tier extras: object ball separation path + cue 90-deg tangent (or cushion reflection)
+  if (aim.guidelineLevel === "practice") {
+    if (preview.hit.kind === "ball") {
+      const objStart = worldToCanvas(preview.hit.ballX, preview.hit.ballY, vp);
+      const objEnd = worldToCanvas(
+        preview.hit.ballX + preview.hit.objectDirX * OBJECT_SEPARATION_LINE_METERS,
+        preview.hit.ballY + preview.hit.objectDirY * OBJECT_SEPARATION_LINE_METERS,
+        vp,
+      );
+
+      // Object ball separation line
+      ctx.strokeStyle = "rgba(134, 239, 172, 0.9)";
+      ctx.lineWidth = 1.8 * invZoom;
+      ctx.setLineDash([6 * invZoom, 3 * invZoom]);
+      ctx.beginPath();
+      ctx.moveTo(objStart.x, objStart.y);
+      ctx.lineTo(objEnd.x, objEnd.y);
+      ctx.stroke();
+
+      // Cue ball tangent line (suppress on near-dead-straight hits where cue stops cleanly)
+      const alignment = Math.abs(dirX * preview.hit.objectDirX + dirY * preview.hit.objectDirY);
+      if (alignment < 0.996) {
+        const tanEnd = worldToCanvas(
+          preview.ghostX + preview.hit.cueTangentDirX * CUE_TANGENT_LINE_METERS,
+          preview.ghostY + preview.hit.cueTangentDirY * CUE_TANGENT_LINE_METERS,
+          vp,
+        );
+        ctx.strokeStyle = "rgba(125, 211, 252, 0.8)";
+        ctx.lineWidth = 1.4 * invZoom;
+        ctx.setLineDash([4 * invZoom, 4 * invZoom]);
+        ctx.beginPath();
+        ctx.moveTo(ghost.x, ghost.y);
+        ctx.lineTo(tanEnd.x, tanEnd.y);
+        ctx.stroke();
+      }
+    } else if (preview.hit.kind === "cushion") {
+      // Geometric cushion reflection guide
+      const vn = dirX * preview.hit.nx + dirY * preview.hit.ny;
+      const refX = dirX - 2 * vn * preview.hit.nx;
+      const refY = dirY - 2 * vn * preview.hit.ny;
+      const refEnd = worldToCanvas(
+        preview.ghostX + refX * CUSHION_REFLECT_LINE_METERS,
+        preview.ghostY + refY * CUSHION_REFLECT_LINE_METERS,
+        vp,
+      );
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.72)";
+      ctx.lineWidth = 1.3 * invZoom;
+      ctx.setLineDash([4 * invZoom, 4 * invZoom]);
+      ctx.beginPath();
+      ctx.moveTo(ghost.x, ghost.y);
+      ctx.lineTo(refEnd.x, refEnd.y);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawCueAndAim(
   ctx: CanvasRenderingContext2D,
   cueBall: BallSnapshot,
   radiusPx: number,
   vp: TableViewport,
   aim: AimVisualState,
+  zoom: number,
 ): void {
+  drawGuidelines(ctx, cueBall, radiusPx, vp, aim, zoom);
+
   const origin = worldToCanvas(cueBall.x, cueBall.y, vp);
-  const dirX = Math.cos(aim.angleRad);
-  const dirY = Math.sin(aim.angleRad);
-
-  const guideLength = vp.playWidth * 0.28;
-  ctx.save();
-  ctx.setLineDash(aim.isLocked ? [8, 4] : [6, 6]);
-  ctx.strokeStyle = aim.isLocked
-    ? "rgba(250, 204, 21, 0.85)"
-    : "rgba(255, 255, 255, 0.55)";
-  ctx.lineWidth = aim.isLocked ? 1.8 : 1.4;
-  ctx.beginPath();
-  ctx.moveTo(origin.x + dirX * (radiusPx + 3), origin.y + dirY * (radiusPx + 3));
-  ctx.lineTo(origin.x + dirX * guideLength, origin.y + dirY * guideLength);
-  ctx.stroke();
-  ctx.restore();
-
   const visualPower = aim.isLocked ? aim.power : 0;
   const pullbackPx = visualPower * Math.min(vp.playWidth * 0.12, 110);
   const tipDistancePx = radiusPx + 10 + pullbackPx;
@@ -907,10 +1027,15 @@ export function renderTableFrame(
   cueBallStyle: CueBallStyle = "classic",
   cushionImpacts: readonly CushionImpactVisual[] = [],
   nowMs: number = 0,
+  camera?: Readonly<CameraState>,
 ): void {
   ctx.save();
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
   ctx.clearRect(0, 0, vp.canvasWidth, vp.canvasHeight);
+
+  if (camera) {
+    applyCameraTransform(ctx, vp, camera);
+  }
 
   ctx.drawImage(staticTableCanvas, 0, 0, vp.canvasWidth, vp.canvasHeight);
 
@@ -926,7 +1051,7 @@ export function renderTableFrame(
   if (snapshot.phase === "AIMING") {
     const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
     if (cueBall) {
-      drawCueAndAim(ctx, cueBall, radiusPx, vp, aim);
+      drawCueAndAim(ctx, cueBall, radiusPx, vp, aim, camera?.zoom ?? 1);
     }
   }
 

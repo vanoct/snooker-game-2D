@@ -144,6 +144,40 @@ export type PhysicsEvent =
       readonly speed: number;
     };
 
+export type AimHit =
+  | {
+      readonly kind: "ball";
+      readonly ballId: number;
+      readonly ballKind: BallKind;
+      readonly ballX: number;
+      readonly ballY: number;
+      readonly objectDirX: number;
+      readonly objectDirY: number;
+      readonly cueTangentDirX: number;
+      readonly cueTangentDirY: number;
+    }
+  | {
+      readonly kind: "cushion";
+      readonly contactX: number;
+      readonly contactY: number;
+      readonly nx: number;
+      readonly ny: number;
+      readonly isJaw: boolean;
+    }
+  | {
+      readonly kind: "pocket";
+      readonly pocketId: PocketId;
+    };
+
+export interface AimPreview {
+  readonly cueX: number;
+  readonly cueY: number;
+  readonly ghostX: number;
+  readonly ghostY: number;
+  readonly travelDistance: number;
+  readonly hit: AimHit;
+}
+
 export interface StrikeInput {
   readonly angleRad: number;
   readonly power: number;
@@ -169,8 +203,9 @@ export interface PracticeSessionOptions {
 
 export interface PracticeSession {
   getSnapshot(): SessionSnapshot;
+  computeAimPreview(angleRad: number): AimPreview | null;
   strike(shot: StrikeInput): void;
-  step(dtSeconds: number): SessionSnapshot;
+  step(dtSeconds: number, timeScale?: number): SessionSnapshot;
   runUntilSettled(maxSimSeconds?: number): SessionSnapshot;
   resetRack(seed?: number): SessionSnapshot;
 }

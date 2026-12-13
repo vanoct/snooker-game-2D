@@ -1,3 +1,4 @@
+import { computeAimPreview as computeTableAimPreview } from "./aimPreview";
 import { DEFAULT_PHYSICS_CONFIG, STANDARD_TABLE_DIMENSIONS } from "./config";
 import { applyCueStrike, stepPhysicsFixed } from "./physics";
 import { buildTableGeometry } from "./pockets";
@@ -79,6 +80,9 @@ export function createPracticeSession(
 
   return {
     getSnapshot,
+    computeAimPreview(angleRad: number) {
+      return computeTableAimPreview(balls, angleRad, table, geometry);
+    },
     strike(shot: StrikeInput): void {
       if (phase !== "AIMING") {
         return;
@@ -108,17 +112,18 @@ export function createPracticeSession(
       recentEvents = [strikeEvent];
       shotEvents = [strikeEvent];
     },
-    step(dtSeconds: number): SessionSnapshot {
+    step(dtSeconds: number, timeScale = 1): SessionSnapshot {
       const stepEvents: PhysicsEvent[] = pendingStepEvents;
       pendingStepEvents = [];
 
+      const safeScale = Number.isFinite(timeScale) && timeScale > 0 ? timeScale : 1;
       if (phase !== "SIMULATING" || !Number.isFinite(dtSeconds) || dtSeconds <= 0) {
         recentEvents = stepEvents;
         return getSnapshot();
       }
 
       const simEvents: PhysicsEvent[] = [];
-      timeAccumulator += dtSeconds;
+      timeAccumulator += dtSeconds * safeScale;
       const fixedDt = physics.fixedStepSeconds;
       while (phase === "SIMULATING" && timeAccumulator + 1e-12 >= fixedDt) {
         timeAccumulator = Math.max(0, timeAccumulator - fixedDt);

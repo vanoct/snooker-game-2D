@@ -2,12 +2,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CueTipControl } from "./components/CueTipControl";
 import { createPracticeSession } from "./core/practiceSession";
 import type { CueTipOffset, PracticeSession, SessionPhase } from "./core/types";
-import { canvasToWorld, computeTableViewport, type TableViewport } from "./renderer/tableLayout";
+import {
+  type CameraState,
+  createDefaultCamera,
+  LOUPE_TARGET_ZOOM,
+  resolveLoupeFocus,
+  screenToWorldWithCamera,
+  stepCamera,
+} from "./renderer/camera";
+import { computeTableViewport, type TableViewport } from "./renderer/tableLayout";
 import {
   type AimVisualState,
   type CueBallStyle,
   type CushionImpactVisual,
   createStaticTableCanvas,
+  type GuidelineLevel,
   renderTableFrame,
 } from "./renderer/tableRenderer";
 
@@ -16,6 +25,20 @@ const DEFAULT_POWER_RATIO = 0.45;
 const MIN_STRIKE_POWER = 0.01;
 const MAX_FRAME_DT_SECONDS = 0.05;
 const CUSHION_IMPACT_DURATION_MS = 95;
+const FINE_TUNE_STEP_RAD = (0.02 * Math.PI) / 180;
+const SHIFT_PIXELS_PER_FINE_STEP = 3;
+const FAST_FORWARD_SCALE = 3;
+
+const GUIDELINE_OPTIONS: readonly { readonly value: GuidelineLevel; readonly label: string }[] = [
+  { value: "practice", label: "练习" },
+  { value: "standard", label: "标准" },
+  { value: "hardcore", label: "硬核" },
+];
+
+function formatDegrees(angleRad: number): string {
+  const deg = (((angleRad * 180) / Math.PI) % 360 + 360) % 360;
+  return `${deg.toFixed(2)}°`;
+}
 
 export function App() {
   const sessionRef = useRef<PracticeSession | null>(null);
@@ -28,11 +51,20 @@ export function App() {
   const viewportRef = useRef<TableViewport | null>(null);
   const staticTableRef = useRef<HTMLCanvasElement | null>(null);
   const cushionImpactsRef = useRef<CushionImpactVisual[]>([]);
+  const cameraRef = useRef<CameraState>(
+    createDefaultCamera(sessionRef.current.getSnapshot().table),
+  );
+
+  const lastShiftPointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
+  const loupeHeldRef = useRef<boolean>(false);
+  const fastForwardHeldRef = useRef<boolean>(false);
 
   const aimRef = useRef<AimVisualState>({
     angleRad: 0,
     power: DEFAULT_POWER_RATIO,
     isLocked: false,
+    guidelineLevel: "practice",
+    preview: sessionRef.current.computeAimPreview(0),
   });
 
   const [phase, setPhase] = useState<SessionPhase>("AIMING");
@@ -41,12 +73,44 @@ export function App() {
   const [isCuePotted, setIsCuePotted] = useState<boolean>(false);
   const [isAngleLocked, setIsAngleLocked] = useState<boolean>(false);
   const [powerRatio, setPowerRatio] = useState<number>(DEFAULT_POWER_RATIO);
+  const [aimAngleDegText, setAimAngleDegText] = useState<string>(formatDegrees(0));
   const [tipOffset, setTipOffset] = useState<CueTipOffset>({ x: 0, y: 0 });
   const [cueBallStyle, setCueBallStyle] = useState<CueBallStyle>("classic");
+  const [guidelineLevel, setGuidelineLevel] = useState<GuidelineLevel>("practice");
+  const [isLoupeActive, setIsLoupeActive] = useState<boolean>(false);
+  const [isFastForwarding, setIsFastForwarding] = useState<boolean>(false);
+
   const tipOffsetRef = useRef<CueTipOffset>(tipOffset);
   tipOffsetRef.current = tipOffset;
   const cueBallStyleRef = useRef<CueBallStyle>(cueBallStyle);
   cueBallStyleRef.current = cueBallStyle;
+
+  const updateAimAngle = useCallback((nextAngleRad: number) => {
+    const session = sessionRef.current;
+    const preview = session ? session.computeAimPreview(nextAngleRad) : null;
+    aimRef.current = {
+      ...aimRef.current,
+      angleRad: nextAngleRad,
+      preview,
+    };
+    setAimAngleDegText(formatDegrees(nextAngleRad));
+  }, []);
+
+  const nudgeAimAngle = useCallback(
+    (deltaRad: number) => {
+      const session = sessionRef.current;
+      if (!session) {
+        return;
+      }
+      const snap = session.getSnapshot();
+      const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
+      if (snap.phase !== "AIMING" || !cueActive) {
+        return;
+      }
+      updateAimAngle(aimRef.current.angleRad + deltaRad);
+    },
+    [updateAimAngle],
+  );
 
   const unlockAim = useCallback(() => {
     aimRef.current = {
@@ -56,12 +120,29 @@ export function App() {
     setIsAngleLocked(false);
   }, []);
 
+  const handleGuidelineChange = useCallback((level: GuidelineLevel) => {
+    setGuidelineLevel(level);
+    aimRef.current = {
+      ...aimRef.current,
+      guidelineLevel: level,
+    };
+  }, []);
+
   const syncUiFromSnapshot = useCallback((session: PracticeSession) => {
     const snap = session.getSnapshot();
     const potted = snap.balls.filter((b) => b.potted && b.kind !== "cue").length;
     const cuePotted = snap.balls.some((b) => b.kind === "cue" && b.potted);
 
-    setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
+    setPhase((prev) => {
+      if (prev === "SIMULATING" && snap.phase === "AIMING") {
+        // Refresh aim preview once balls finish settling
+        aimRef.current = {
+          ...aimRef.current,
+          preview: session.computeAimPreview(aimRef.current.angleRad),
+        };
+      }
+      return prev === snap.phase ? prev : snap.phase;
+    });
     setShotCount((prev) => (prev === snap.shotCount ? prev : snap.shotCount));
     setPottedCount((prev) => (prev === potted ? prev : potted));
     setIsCuePotted((prev) => (prev === cuePotted ? prev : cuePotted));
@@ -92,14 +173,88 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"));
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && aimRef.current.isLocked) {
         unlockAim();
+        return;
+      }
+
+      if (isEditableTarget(event.target)) {
+        return;
+      }
+
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        nudgeAimAngle(-FINE_TUNE_STEP_RAD);
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        nudgeAimAngle(FINE_TUNE_STEP_RAD);
+        return;
+      }
+
+      const lower = event.key.toLowerCase();
+      if (lower === "z") {
+        if (!loupeHeldRef.current) {
+          loupeHeldRef.current = true;
+          setIsLoupeActive(true);
+        }
+        return;
+      }
+
+      if (event.code === "Space") {
+        event.preventDefault();
+        if (!fastForwardHeldRef.current) {
+          fastForwardHeldRef.current = true;
+          setIsFastForwarding(true);
+        }
+        return;
+      }
+
+      if (lower === "g" && !event.repeat) {
+        const order: GuidelineLevel[] = ["practice", "standard", "hardcore"];
+        const idx = order.indexOf(aimRef.current.guidelineLevel);
+        handleGuidelineChange(order[(idx + 1) % order.length]);
       }
     };
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Shift") {
+        lastShiftPointerRef.current = null;
+      }
+      if (event.key.toLowerCase() === "z") {
+        loupeHeldRef.current = false;
+        setIsLoupeActive(false);
+      }
+      if (event.code === "Space") {
+        fastForwardHeldRef.current = false;
+        setIsFastForwarding(false);
+      }
+    };
+
+    const handleWindowBlur = () => {
+      loupeHeldRef.current = false;
+      fastForwardHeldRef.current = false;
+      lastShiftPointerRef.current = null;
+      setIsLoupeActive(false);
+      setIsFastForwarding(false);
+    };
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [unlockAim]);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleWindowBlur);
+    };
+  }, [handleGuidelineChange, nudgeAimAngle, unlockAim]);
 
   useEffect(() => {
     rebuildCanvasSize();
@@ -122,8 +277,18 @@ export function App() {
       const staticTable = staticTableRef.current;
 
       if (session && canvas && vp && staticTable) {
-        const snapshot = session.step(dt);
+        const activeScale = fastForwardHeldRef.current ? FAST_FORWARD_SCALE : 1;
+        const snapshot = session.step(dt, activeScale);
         syncUiFromSnapshot(session);
+
+        // Smooth camera zoom loupe focused on target impact zone while Z is held during AIMING
+        const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
+        const wantZoom = loupeHeldRef.current && snapshot.phase === "AIMING" && Boolean(cueBall);
+        const targetZoom = wantZoom ? LOUPE_TARGET_ZOOM : 1;
+        const focus = wantZoom
+          ? resolveLoupeFocus(aimRef.current.preview, cueBall, snapshot.table)
+          : { x: snapshot.table.width * 0.5, y: snapshot.table.height * 0.5 };
+        stepCamera(cameraRef.current, targetZoom, focus.x, focus.y, dt);
 
         // Collect cushion impact visuals directly from core physics impulse events
         for (const ev of snapshot.recentEvents) {
@@ -161,6 +326,7 @@ export function App() {
             cueBallStyleRef.current,
             cushionImpactsRef.current,
             now,
+            cameraRef.current,
           );
         }
       }
@@ -198,7 +364,7 @@ export function App() {
     if (!cueBall) {
       return null;
     }
-    const worldPos = canvasToWorld(pointer.x, pointer.y, vp);
+    const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
     const dx = worldPos.x - cueBall.x;
     const dy = worldPos.y - cueBall.y;
     return Math.hypot(dx, dy) > 1e-4 ? Math.atan2(dy, dx) : null;
@@ -212,17 +378,50 @@ export function App() {
       return;
     }
 
-    if (session.getSnapshot().phase !== "AIMING" || aimRef.current.isLocked) {
+    const snap = session.getSnapshot();
+    const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
+    if (snap.phase !== "AIMING" || !cueActive) {
+      lastShiftPointerRef.current = null;
+      return;
+    }
+
+    // Shift + mouse move provides 0.02-deg high-precision micro-adjustment (even while direction is locked)
+    if (event.shiftKey) {
+      const prev = lastShiftPointerRef.current;
+      lastShiftPointerRef.current = pointer;
+      if (prev) {
+        const dx = pointer.x - prev.x;
+        const dy = pointer.y - prev.y;
+        // Project cursor drag onto perpendicular direction of current aim for natural fine rotation
+        const perpX = -Math.sin(aimRef.current.angleRad);
+        const perpY = Math.cos(aimRef.current.angleRad);
+        const signedPx = dx * perpX + dy * perpY;
+        const deltaRad = (signedPx / SHIFT_PIXELS_PER_FINE_STEP) * FINE_TUNE_STEP_RAD;
+        if (Math.abs(deltaRad) > 1e-7) {
+          updateAimAngle(aimRef.current.angleRad + deltaRad);
+        }
+      }
+      return;
+    }
+
+    lastShiftPointerRef.current = null;
+    if (aimRef.current.isLocked) {
       return;
     }
 
     const angle = computeAimAngleFromPointer(pointer, vp, session);
     if (angle !== null) {
-      aimRef.current = {
-        ...aimRef.current,
-        angleRad: angle,
-      };
+      updateAimAngle(angle);
     }
+  };
+
+  const handleWheel = (event: React.WheelEvent<HTMLCanvasElement>) => {
+    event.preventDefault();
+    if (event.deltaY === 0) {
+      return;
+    }
+    const direction = event.deltaY > 0 ? 1 : -1;
+    nudgeAimAngle(direction * FINE_TUNE_STEP_RAD);
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -251,12 +450,16 @@ export function App() {
 
     // Step 1: Left-click while unlocked -> lock current aim direction
     if (!aimRef.current.isLocked) {
-      const freshAngle = computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad;
+      const lockedAngle = event.shiftKey
+        ? aimRef.current.angleRad
+        : (computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad);
       aimRef.current = {
         ...aimRef.current,
-        angleRad: freshAngle,
+        angleRad: lockedAngle,
+        preview: session.computeAimPreview(lockedAngle),
         isLocked: true,
       };
+      setAimAngleDegText(formatDegrees(lockedAngle));
       setIsAngleLocked(true);
       return;
     }
@@ -296,21 +499,26 @@ export function App() {
     if (!session) {
       return;
     }
-    aimRef.current = {
-      angleRad: 0,
-      power: powerRatio,
-      isLocked: false,
-    };
     setIsAngleLocked(false);
     setTipOffset({ x: 0, y: 0 });
     cushionImpactsRef.current = [];
     session.resetRack();
+    aimRef.current = {
+      ...aimRef.current,
+      angleRad: 0,
+      power: powerRatio,
+      isLocked: false,
+      preview: session.computeAimPreview(0),
+    };
+    setAimAngleDegText(formatDegrees(0));
     syncUiFromSnapshot(session);
   };
 
   const statusBadge =
     phase === "SIMULATING"
-      ? { text: "球体运动中", className: "running" }
+      ? isFastForwarding
+        ? { text: "3× 快进中", className: "running" }
+        : { text: "球体运动中", className: "running" }
       : isCuePotted
         ? { text: "母球落袋", className: "foul" }
         : isAngleLocked
@@ -325,13 +533,28 @@ export function App() {
         <div className="brand">
           <span className="brand-dot" />
           <h1>2D 硬核斯诺克模拟器</h1>
-          <span className="badge">12ft 标准台 · 2.5D 自旋</span>
+          <span className="badge">12ft 标准台 · 自由练球</span>
         </div>
 
         <div className="status-group">
           <span className={`phase-pill ${statusBadge.className}`}>{statusBadge.text}</span>
           <span className="metric">已落袋：{pottedCount}</span>
           <span className="metric">已击杆数：{shotCount}</span>
+
+          <div className="segmented-toggle" role="group" aria-label="辅助线档位">
+            {GUIDELINE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`seg-btn ${guidelineLevel === opt.value ? "active" : ""}`}
+                onClick={() => handleGuidelineChange(opt.value)}
+                title="切换辅助线档位（快捷键 G）"
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <div className="segmented-toggle" role="group" aria-label="母球样式">
             <button
               type="button"
@@ -348,6 +571,7 @@ export function App() {
               6红点训练球
             </button>
           </div>
+
           <button type="button" className="reset-btn" onClick={handleReset}>
             重新摆球
           </button>
@@ -360,20 +584,35 @@ export function App() {
           className={`snooker-canvas ${isAngleLocked ? "is-locked" : ""}`}
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
+          onWheel={handleWheel}
           onContextMenu={(event) => event.preventDefault()}
         />
+
+        {isLoupeActive && phase === "AIMING" && !isCuePotted && (
+          <div className="stage-badge loupe-badge">局部放大 {LOUPE_TARGET_ZOOM.toFixed(1)}× · 松开 Z 恢复全桌</div>
+        )}
+
+        {isFastForwarding && phase === "SIMULATING" && (
+          <div className="stage-badge ff-badge">3× 无损快进中 · 松开 Space 恢复常速</div>
+        )}
 
         <div className="hud-footer">
           <span className="hint">
             {isCuePotted
               ? "母球落袋 · 点击右上角「重新摆球」继续练球"
-              : isAngleLocked
-                ? "已锁定方向：调好力度与右下角击球点后，左键点击球台出杆（右键 / Esc 解锁）"
-                : "移动鼠标瞄准 · 左键锁定方向 · 右下角或 W/A/S/D 调高低杆与左右塞"}
+              : phase === "SIMULATING"
+                ? "按住 Space 键可 3× 无损快进收尾滚动"
+                : isAngleLocked
+                  ? "方向已锁定：滚轮 / ←→ / Shift+移鼠可 0.02° 微调，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
+                  : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 局部放大 · 左键锁定方向"}
           </span>
 
           <div className="hud-right-controls">
             <div className={`power-panel ${isAngleLocked ? "active" : ""}`}>
+              <span className="angle-readout" title="当前瞄准角度（0.02° 微调精度）">
+                {aimAngleDegText}
+              </span>
+              <span className="panel-divider" />
               <label className="power-label" htmlFor="cue-power-slider">
                 出杆力度
               </label>
