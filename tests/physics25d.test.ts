@@ -353,10 +353,38 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
     const impactCueX = objStartX - session.getSnapshot().table.ballRadius * 2;
     const postImpactForwardDrift = settledCueX - impactCueX;
 
-    // With realistic Aramith COR (0.965), fast Strachan cloth (0.175), and 3D vertical spin scrub,
-    // a 100% power 0.70m straight center hit creeps only ~1.5-2.5 ball diameters instead of ~40cm.
+    // With realistic Aramith COR (0.97), Strachan cloth (0.20), and 3D vertical spin scrub,
+    // a 100% power 0.70m straight center hit creeps only ~1.2-2 ball diameters instead of ~40cm.
     expect(ballHits).toBeGreaterThanOrEqual(1);
     expect(postImpactForwardDrift).toBeGreaterThanOrEqual(0);
     expect(postImpactForwardDrift).toBeLessThan(0.16);
+  });
+
+  it("finishes a mid-low cut shot backspin curve early and rolls straight in the second half of the trajectory", () => {
+    // Reproduces user's yellow-ball cut shot: cue near bottom rail shooting up into yellow at ~32 deg cut,
+    // 68% power, mid-low tip (-0.55)
+    const session = createPracticeSession({
+      seed: 12,
+      initialBalls: [
+        { id: 0, kind: "cue" as const, points: 0, x: 0.75, y: 1.54 },
+        { id: 16, kind: "yellow" as const, points: 2, x: 0.737, y: 1.181 },
+      ],
+    });
+
+    const aimAngle = Math.atan2(1.181 - 1.54, 0.737 + 0.028 - 0.75);
+    session.strike({ angleRad: aimAngle, power: 0.68, tipOffset: { x: 0, y: -0.55 } });
+
+    // Advance 0.65s after strike (cue has struck yellow and traveled ~0.8-1.0m across the table)
+    const mid = session.step(0.65);
+    const cueMid = mid.balls[0];
+    const headingMid = Math.atan2(cueMid.vy, cueMid.vx);
+
+    // Advance another 0.45s (late trajectory): cue ball must already be in pure straight roll (< 2 deg drift)
+    const late = session.step(0.45);
+    const cueLate = late.balls[0];
+    const headingLate = Math.atan2(cueLate.vy, cueLate.vx);
+
+    expect(Math.hypot(cueLate.vx, cueLate.vy)).toBeGreaterThan(0.3);
+    expect(Math.abs(headingLate - headingMid)).toBeLessThan((2 * Math.PI) / 180);
   });
 });
