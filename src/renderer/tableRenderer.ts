@@ -5,6 +5,7 @@ import type {
   AimPreview,
   BallKind,
   BallSnapshot,
+  PocketId,
   SessionSnapshot,
   TableDimensions,
 } from "../core/types";
@@ -737,9 +738,19 @@ function drawBall(
 }
 
 const STANDARD_GUIDE_MAX_METERS = 0.45;
-const OBJECT_SEPARATION_LINE_METERS = 0.78;
 const CUE_TANGENT_LINE_METERS = 0.36;
 const CUSHION_REFLECT_LINE_METERS = 0.34;
+const POCKET_LOUPE_SIZE_PX = 224;
+const POCKET_LOUPE_ZOOM = 3.2;
+
+const POCKET_LABELS: Record<PocketId, string> = {
+  "top-left": "左上底袋",
+  "top-middle": "上中袋",
+  "top-right": "右上底袋",
+  "bottom-left": "左下底袋",
+  "bottom-middle": "下中袋",
+  "bottom-right": "右下底袋",
+};
 
 function drawGuidelines(
   ctx: CanvasRenderingContext2D,
@@ -805,15 +816,14 @@ function drawGuidelines(
   if (aim.guidelineLevel === "practice") {
     if (preview.hit.kind === "ball") {
       const objStart = worldToCanvas(preview.hit.ballX, preview.hit.ballY, vp);
-      const objEnd = worldToCanvas(
-        preview.hit.ballX + preview.hit.objectDirX * OBJECT_SEPARATION_LINE_METERS,
-        preview.hit.ballY + preview.hit.objectDirY * OBJECT_SEPARATION_LINE_METERS,
-        vp,
-      );
+      const objEnd = worldToCanvas(preview.hit.objectEndX, preview.hit.objectEndY, vp);
 
-      // Object ball separation line
-      ctx.strokeStyle = "rgba(134, 239, 172, 0.9)";
-      ctx.lineWidth = 1.8 * invZoom;
+      // Full-length object ball separation line extending to its actual pocket/cushion/blocking endpoint
+      const isPotAligned = preview.hit.intendedPocket?.alignedToPot ?? false;
+      ctx.strokeStyle = isPotAligned
+        ? "rgba(74, 222, 128, 0.94)"
+        : "rgba(134, 239, 172, 0.85)";
+      ctx.lineWidth = (isPotAligned ? 2.0 : 1.7) * invZoom;
       ctx.setLineDash([6 * invZoom, 3 * invZoom]);
       ctx.beginPath();
       ctx.moveTo(objStart.x, objStart.y);
@@ -1015,6 +1025,158 @@ function drawCushionImpacts(
   }
 }
 
+function drawPocketLoupeInset(
+  ctx: CanvasRenderingContext2D,
+  staticTableCanvas: HTMLCanvasElement,
+  vp: TableViewport,
+  snapshot: SessionSnapshot,
+  aim: AimVisualState,
+  cueBallStyle: CueBallStyle,
+): void {
+  const hit = aim.preview?.hit;
+  if (!hit || hit.kind !== "ball" || !hit.intendedPocket) {
+    return;
+  }
+
+  const pocket = hit.intendedPocket;
+  const size = Math.min(POCKET_LOUPE_SIZE_PX, Math.floor(Math.min(vp.canvasWidth, vp.canvasHeight) * 0.34));
+  const margin = 18;
+  const boxX = vp.canvasWidth - size - margin;
+  const boxY = margin;
+  const cornerR = 14;
+  const boxCenterX = boxX + size * 0.5;
+  const boxCenterY = boxY + size * 0.5;
+
+  // Focus slightly inward from pocket center so both curved jaws and the incoming line fill the inset clearly
+  const tableMidX = snapshot.table.width * 0.5;
+  const tableMidY = snapshot.table.height * 0.5;
+  const toCenterX = tableMidX - pocket.x;
+  const toCenterY = tableMidY - pocket.y;
+  const toCenterLen = Math.hypot(toCenterX, toCenterY);
+  const biasMeters = 0.045;
+  const focusWorldX = pocket.x + (toCenterLen > 1e-6 ? (toCenterX / toCenterLen) * biasMeters : 0);
+  const focusWorldY = pocket.y + (toCenterLen > 1e-6 ? (toCenterY / toCenterLen) * biasMeters : 0);
+  const focusCanvas = worldToCanvas(focusWorldX, focusWorldY, vp);
+
+  // Outer drop shadow behind inset frame
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 8;
+  drawRoundedRectPath(ctx, boxX, boxY, size, size, cornerR);
+  ctx.fillStyle = "#090d10";
+  ctx.fill();
+  ctx.restore();
+
+  // Clipped magnified pocket viewport
+  ctx.save();
+  drawRoundedRectPath(ctx, boxX, boxY, size, size, cornerR);
+  ctx.clip();
+
+  ctx.fillStyle = "#0a0f13";
+  ctx.fillRect(boxX, boxY, size, size);
+
+  ctx.save();
+  ctx.translate(boxCenterX, boxCenterY);
+  ctx.scale(POCKET_LOUPE_ZOOM, POCKET_LOUPE_ZOOM);
+  ctx.translate(-focusCanvas.x, -focusCanvas.y);
+
+  // Render zoomed static table + curved pocket jaws
+  ctx.drawImage(staticTableCanvas, 0, 0, vp.canvasWidth, vp.canvasHeight);
+
+  const radiusPx = snapshot.table.ballRadius * vp.scale;
+  for (const ball of snapshot.balls) {
+    drawBall(ctx, ball, radiusPx, vp, cueBallStyle);
+  }
+
+  // In practice mode, render the incoming object-ball guideline + destination ball outline at the pocket jaws
+  if (aim.guidelineLevel === "practice") {
+    const invZoom = 1 / POCKET_LOUPE_ZOOM;
+    const objStart = worldToCanvas(hit.ballX, hit.ballY, vp);
+    const objEnd = worldToCanvas(hit.objectEndX, hit.objectEndY, vp);
+    // Extend dashed ray slightly beyond contact so user can clearly see whether line aims left/right of jaws
+    const extMeters = hit.objectTravelDistance + 0.25;
+    const objExt = worldToCanvas(
+      hit.ballX + hit.objectDirX * extMeters,
+      hit.ballY + hit.objectDirY * extMeters,
+      vp,
+    );
+
+    const lineColor = pocket.alignedToPot
+      ? "rgba(74, 222, 128, 0.96)"
+      : "rgba(250, 204, 21, 0.92)";
+
+    // Extended faint reference ray beyond first jaw/cushion contact
+    if (!pocket.alignedToPot) {
+      ctx.setLineDash([4 * invZoom, 4 * invZoom]);
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.42)";
+      ctx.lineWidth = 1.4 * invZoom;
+      ctx.beginPath();
+      ctx.moveTo(objEnd.x, objEnd.y);
+      ctx.lineTo(objExt.x, objExt.y);
+      ctx.stroke();
+    }
+
+    // Main incoming object ball separation line
+    ctx.setLineDash([7 * invZoom, 3.5 * invZoom]);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 2.1 * invZoom;
+    ctx.beginPath();
+    ctx.moveTo(objStart.x, objStart.y);
+    ctx.lineTo(objEnd.x, objEnd.y);
+    ctx.stroke();
+
+    // Dashed arrival ball silhouette showing exact ball clearance against the curved jaws
+    ctx.setLineDash([4 * invZoom, 3 * invZoom]);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 1.6 * invZoom;
+    ctx.beginPath();
+    ctx.arc(objEnd.x, objEnd.y, radiusPx, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.fillStyle = lineColor;
+    ctx.beginPath();
+    ctx.arc(objEnd.x, objEnd.y, 2.5 * invZoom, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+
+  // Bottom status bar inside the pocket loupe
+  const footerH = 28;
+  ctx.fillStyle = "rgba(8, 13, 17, 0.84)";
+  ctx.fillRect(boxX, boxY + size - footerH, size, footerH);
+
+  ctx.font = '600 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const statusText =
+    aim.guidelineLevel === "practice"
+      ? `${POCKET_LABELS[pocket.id]} · ${pocket.alignedToPot ? "线路入袋" : "偏离袋口"}`
+      : `${POCKET_LABELS[pocket.id]} · ${POCKET_LOUPE_ZOOM.toFixed(1)}×`;
+  ctx.fillStyle =
+    aim.guidelineLevel === "practice"
+      ? pocket.alignedToPot
+        ? "#86efac"
+        : "#fde047"
+      : "#e2e8f0";
+  ctx.fillText(statusText, boxCenterX, boxY + size - footerH * 0.5);
+
+  ctx.restore();
+
+  // Crisp glowing border around the inset frame
+  ctx.save();
+  drawRoundedRectPath(ctx, boxX, boxY, size, size, cornerR);
+  ctx.strokeStyle =
+    aim.guidelineLevel === "practice" && pocket.alignedToPot
+      ? "rgba(74, 222, 128, 0.8)"
+      : "rgba(250, 204, 21, 0.72)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function renderTableFrame(
   ctx: CanvasRenderingContext2D,
   staticTableCanvas: HTMLCanvasElement,
@@ -1030,6 +1192,7 @@ export function renderTableFrame(
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
   ctx.clearRect(0, 0, vp.canvasWidth, vp.canvasHeight);
 
+  ctx.save();
   if (camera) {
     applyCameraTransform(ctx, vp, camera);
   }
@@ -1050,6 +1213,12 @@ export function renderTableFrame(
     if (cueBall) {
       drawCueAndAim(ctx, cueBall, radiusPx, vp, aim, camera?.zoom ?? 1);
     }
+  }
+  ctx.restore();
+
+  // Synced magnified target pocket inset while Z-loupe is active during AIMING
+  if (snapshot.phase === "AIMING" && camera && camera.zoom > 1.15) {
+    drawPocketLoupeInset(ctx, staticTableCanvas, vp, snapshot, aim, cueBallStyle);
   }
 
   ctx.restore();

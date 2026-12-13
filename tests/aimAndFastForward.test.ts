@@ -41,6 +41,59 @@ describe("PracticeSession aim preview and lossless 3x fast-forward", () => {
     }
   });
 
+  it("traces object ball line to its real endpoint and auto-detects the intended pocket even when slightly off-line", () => {
+    const r = 0.02625;
+    // Place cue and red lined straight into the top-right corner pocket
+    const pocketX = 3.569;
+    const pocketY = 0;
+    const redX = 2.8;
+    const redY = 0.4;
+    const toPocketAngle = Math.atan2(pocketY - redY, pocketX - redX);
+    const cueX = redX - Math.cos(toPocketAngle) * 0.5;
+    const cueY = redY - Math.sin(toPocketAngle) * 0.5;
+
+    const session = createPracticeSession({
+      seed: 10,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: cueX, y: cueY },
+        { id: 1, kind: "red", points: 1, x: redX, y: redY },
+      ],
+    });
+
+    // Dead-on aim into top-right pocket
+    const deadOn = session.computeAimPreview(toPocketAngle);
+    expect(deadOn?.hit.kind).toBe("ball");
+    if (deadOn?.hit.kind === "ball") {
+      expect(deadOn.hit.intendedPocket?.id).toBe("top-right");
+      expect(deadOn.hit.intendedPocket?.alignedToPot).toBe(true);
+      expect(deadOn.hit.objectTravelDistance).toBeGreaterThan(0.75);
+    }
+
+    // Slightly off-line aim (hits top rail ~8cm left of top-right pocket): still detects top-right pocket for loupe
+    const offLineAngle = toPocketAngle - 0.012;
+    const offLine = session.computeAimPreview(offLineAngle);
+    expect(offLine?.hit.kind).toBe("ball");
+    if (offLine?.hit.kind === "ball") {
+      expect(offLine.hit.intendedPocket?.id).toBe("top-right");
+      expect(offLine.hit.intendedPocket?.alignedToPot).toBe(false);
+    }
+
+    // Aiming straight down into the middle of the bottom rail (far from any pocket) detects no intended pocket
+    const midRailSession = createPracticeSession({
+      seed: 10,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: 1.2, y: 0.6 },
+        { id: 1, kind: "red", points: 1, x: 1.2, y: 1.0 },
+      ],
+    });
+    const noPocket = midRailSession.computeAimPreview(Math.PI / 2);
+    expect(noPocket?.hit.kind).toBe("ball");
+    if (noPocket?.hit.kind === "ball") {
+      expect(noPocket.hit.intendedPocket).toBeNull();
+      expect(noPocket.hit.objectEndY).toBeCloseTo(1.778 - r, 4);
+    }
+  });
+
   it("detects straight cushion, curved pocket jaw, and direct pocket mouth hits accurately", () => {
     const midX = 3.569 * 0.5;
     const session = createPracticeSession({

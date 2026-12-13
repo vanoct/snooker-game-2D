@@ -144,6 +144,13 @@ export type PhysicsEvent =
       readonly speed: number;
     };
 
+export interface IntendedPocket {
+  readonly id: PocketId;
+  readonly x: number;
+  readonly y: number;
+  readonly alignedToPot: boolean;
+}
+
 export type AimHit =
   | {
       readonly kind: "ball";
@@ -153,6 +160,10 @@ export type AimHit =
       readonly ballY: number;
       readonly objectDirX: number;
       readonly objectDirY: number;
+      readonly objectEndX: number;
+      readonly objectEndY: number;
+      readonly objectTravelDistance: number;
+      readonly intendedPocket: IntendedPocket | null;
       readonly cueTangentDirX: number;
       readonly cueTangentDirY: number;
     }
