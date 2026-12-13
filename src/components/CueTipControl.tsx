@@ -9,7 +9,7 @@ interface CueTipControlProps {
   readonly onChange: (next: CueTipOffset) => void;
 }
 
-const DIAL_SIZE = 90;
+const DIAL_SIZE = 54;
 const DIAL_RADIUS = DIAL_SIZE / 2;
 const KEYBOARD_STEP = 0.14;
 
@@ -118,11 +118,6 @@ export function CueTipControl({
 
   return (
     <div className="cue-tip-panel" aria-label="母球击球点控制">
-      <div className="cue-tip-header">
-        <span className="cue-tip-title">击球点</span>
-        <span className="cue-tip-desc">{describeTipOffset(offset)}</span>
-      </div>
-
       <div
         ref={dialRef}
         className={`cue-tip-dial ${disabled ? "disabled" : ""}`}
@@ -152,16 +147,23 @@ export function CueTipControl({
         />
       </div>
 
-      <div className="cue-tip-footer">
-        <span className="cue-tip-keys">W/A/S/D 微调</span>
-        <button
-          type="button"
-          className="cue-tip-center-btn"
-          disabled={disabled || isCentered}
-          onClick={() => onChange({ x: 0, y: 0 })}
-        >
-          回中
-        </button>
+      <div className="cue-tip-meta">
+        <div className="cue-tip-header">
+          <span className="cue-tip-title">击球点</span>
+          <span className="cue-tip-desc">{describeTipOffset(offset)}</span>
+        </div>
+
+        <div className="cue-tip-footer">
+          <span className="cue-tip-keys">W/A/S/D</span>
+          <button
+            type="button"
+            className="cue-tip-center-btn"
+            disabled={disabled || isCentered}
+            onClick={() => onChange({ x: 0, y: 0 })}
+          >
+            回中
+          </button>
+        </div>
       </div>
     </div>
   );

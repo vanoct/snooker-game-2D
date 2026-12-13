@@ -1,3 +1,4 @@
+import { createSeededRng } from "../core/prng";
 import type { PhysicsEvent } from "../core/types";
 import { planSoundTriggers, type SoundTrigger } from "./soundPlanner";
 
@@ -9,17 +10,91 @@ export interface SnookerSoundEngine {
   dispose(): void;
 }
 
+interface ToneEnvelopeSpec {
+  readonly type: OscillatorType;
+  readonly startTime: number;
+  readonly startFreq: number;
+  readonly endFreq?: number;
+  readonly peakGain: number;
+  readonly attack: number;
+  readonly decay: number;
+}
+
+interface NoiseBurstSpec {
+  readonly startTime: number;
+  readonly filterType: BiquadFilterType;
+  readonly frequency: number;
+  readonly q?: number;
+  readonly peakGain: number;
+  readonly attack: number;
+  readonly decay: number;
+}
+
 function createNoiseBuffer(ctx: AudioContext, durationSeconds = 0.25): AudioBuffer {
   const length = Math.max(1, Math.floor(ctx.sampleRate * durationSeconds));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
-  // Deterministic LCG noise buffer so audio initialization needs no external files
-  let state = 0x13579bdf;
+  // Deterministic PRNG noise buffer so audio initialization needs no external files
+  const rng = createSeededRng(0x13579bdf);
   for (let i = 0; i < length; i++) {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    data[i] = (state / 4294967296) * 2 - 1;
+    data[i] = rng() * 2 - 1;
   }
   return buffer;
+}
+
+function playToneEnvelope(
+  audioCtx: AudioContext,
+  dest: AudioNode,
+  spec: ToneEnvelopeSpec,
+): void {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+
+  osc.type = spec.type;
+  osc.frequency.setValueAtTime(spec.startFreq, spec.startTime);
+  if (spec.endFreq !== undefined) {
+    osc.frequency.exponentialRampToValueAtTime(spec.endFreq, spec.startTime + spec.decay);
+  }
+
+  gain.gain.setValueAtTime(0.0001, spec.startTime);
+  gain.gain.linearRampToValueAtTime(Math.max(0.0002, spec.peakGain), spec.startTime + spec.attack);
+  gain.gain.exponentialRampToValueAtTime(0.0001, spec.startTime + spec.decay);
+
+  osc.connect(gain);
+  gain.connect(dest);
+  osc.start(spec.startTime);
+  osc.stop(spec.startTime + spec.decay + 0.004);
+}
+
+function playNoiseBurst(
+  audioCtx: AudioContext,
+  dest: AudioNode,
+  noiseBuffer: AudioBuffer | null,
+  spec: NoiseBurstSpec,
+): void {
+  if (!noiseBuffer) {
+    return;
+  }
+  const source = audioCtx.createBufferSource();
+  source.buffer = noiseBuffer;
+
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = spec.filterType;
+  filter.frequency.setValueAtTime(spec.frequency, spec.startTime);
+  if (spec.q !== undefined) {
+    filter.Q.setValueAtTime(spec.q, spec.startTime);
+  }
+
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0.0001, spec.startTime);
+  gain.gain.linearRampToValueAtTime(Math.max(0.0002, spec.peakGain), spec.startTime + spec.attack);
+  gain.gain.exponentialRampToValueAtTime(0.0001, spec.startTime + spec.decay);
+
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(dest);
+  source.start(spec.startTime);
+  source.stop(spec.startTime + spec.decay + 0.006);
 }
 
 export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngine {
@@ -76,52 +151,36 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
     const t0 = audioCtx.currentTime + trigger.delaySeconds;
 
     // 1. Ash shaft & cue-tip low-mid punch
-    const bodyOsc = audioCtx.createOscillator();
-    const bodyGain = audioCtx.createGain();
-    bodyOsc.type = "triangle";
-    bodyOsc.frequency.setValueAtTime(175 + trigger.brightness * 55, t0);
-    bodyOsc.frequency.exponentialRampToValueAtTime(78, t0 + 0.032);
-    bodyGain.gain.setValueAtTime(0.0001, t0);
-    bodyGain.gain.linearRampToValueAtTime(trigger.gain * 0.48, t0 + 0.0015);
-    bodyGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.042);
-    bodyOsc.connect(bodyGain);
-    bodyGain.connect(dest);
-    bodyOsc.start(t0);
-    bodyOsc.stop(t0 + 0.045);
+    playToneEnvelope(audioCtx, dest, {
+      type: "triangle",
+      startTime: t0,
+      startFreq: 175 + trigger.brightness * 55,
+      endFreq: 78,
+      peakGain: trigger.gain * 0.48,
+      attack: 0.0015,
+      decay: 0.042,
+    });
 
     // 2. Leather chalk tip bandpass thump
-    if (noiseBuffer) {
-      const noise = audioCtx.createBufferSource();
-      noise.buffer = noiseBuffer;
-      const filter = audioCtx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(950 + trigger.brightness * 1200, t0);
-      filter.Q.setValueAtTime(1.8, t0);
-
-      const nGain = audioCtx.createGain();
-      nGain.gain.setValueAtTime(0.0001, t0);
-      nGain.gain.linearRampToValueAtTime(trigger.gain * 0.45, t0 + 0.001);
-      nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.022);
-
-      noise.connect(filter);
-      filter.connect(nGain);
-      nGain.connect(dest);
-      noise.start(t0);
-      noise.stop(t0 + 0.025);
-    }
+    playNoiseBurst(audioCtx, dest, noiseBuffer, {
+      startTime: t0,
+      filterType: "bandpass",
+      frequency: 950 + trigger.brightness * 1200,
+      q: 1.8,
+      peakGain: trigger.gain * 0.45,
+      attack: 0.001,
+      decay: 0.022,
+    });
 
     // 3. Subtle crisp phenolic tip click
-    const clickOsc = audioCtx.createOscillator();
-    const clickGain = audioCtx.createGain();
-    clickOsc.type = "sine";
-    clickOsc.frequency.setValueAtTime(2800 + trigger.brightness * 650, t0);
-    clickGain.gain.setValueAtTime(0.0001, t0);
-    clickGain.gain.linearRampToValueAtTime(trigger.gain * 0.16, t0 + 0.0008);
-    clickGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.011);
-    clickOsc.connect(clickGain);
-    clickGain.connect(dest);
-    clickOsc.start(t0);
-    clickOsc.stop(t0 + 0.013);
+    playToneEnvelope(audioCtx, dest, {
+      type: "sine",
+      startTime: t0,
+      startFreq: 2800 + trigger.brightness * 650,
+      peakGain: trigger.gain * 0.16,
+      attack: 0.0008,
+      decay: 0.011,
+    });
   };
 
   const playBallClack = (
@@ -140,39 +199,26 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
     ];
 
     for (const [baseFreq, weight] of partials) {
-      const osc = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(baseFreq * trigger.pitchRatio, t0);
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.linearRampToValueAtTime(trigger.gain * weight, t0 + 0.0007);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + decay);
-      osc.connect(g);
-      g.connect(dest);
-      osc.start(t0);
-      osc.stop(t0 + decay + 0.004);
+      playToneEnvelope(audioCtx, dest, {
+        type: "sine",
+        startTime: t0,
+        startFreq: baseFreq * trigger.pitchRatio,
+        peakGain: trigger.gain * weight,
+        attack: 0.0007,
+        decay,
+      });
     }
 
     // Crisp transient contact crack
-    if (noiseBuffer) {
-      const noise = audioCtx.createBufferSource();
-      noise.buffer = noiseBuffer;
-      const filter = audioCtx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(2600 + trigger.brightness * 3200, t0);
-      filter.Q.setValueAtTime(1.4, t0);
-
-      const nGain = audioCtx.createGain();
-      nGain.gain.setValueAtTime(0.0001, t0);
-      nGain.gain.linearRampToValueAtTime(trigger.gain * 0.48, t0 + 0.0006);
-      nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.0085);
-
-      noise.connect(filter);
-      filter.connect(nGain);
-      nGain.connect(dest);
-      noise.start(t0);
-      noise.stop(t0 + 0.011);
-    }
+    playNoiseBurst(audioCtx, dest, noiseBuffer, {
+      startTime: t0,
+      filterType: "bandpass",
+      frequency: 2600 + trigger.brightness * 3200,
+      q: 1.4,
+      peakGain: trigger.gain * 0.48,
+      attack: 0.0006,
+      decay: 0.0085,
+    });
   };
 
   const playCushionThud = (
@@ -184,44 +230,25 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
     const isJaw = trigger.isJaw;
 
     // Deep damped rubber cushion thud (slightly tighter/brighter on curved leather jaw)
-    const osc = audioCtx.createOscillator();
-    const g = audioCtx.createGain();
-    osc.type = "sine";
-    const startFreq = (isJaw ? 185 : 112) + trigger.brightness * (isJaw ? 55 : 28);
-    const endFreq = isJaw ? 92 : 50;
-    const duration = isJaw ? 0.044 : 0.062;
-
-    osc.frequency.setValueAtTime(startFreq, t0);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, t0 + duration);
-
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(trigger.gain * 0.56, t0 + 0.0025);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-
-    osc.connect(g);
-    g.connect(dest);
-    osc.start(t0);
-    osc.stop(t0 + duration + 0.005);
+    playToneEnvelope(audioCtx, dest, {
+      type: "sine",
+      startTime: t0,
+      startFreq: (isJaw ? 185 : 112) + trigger.brightness * (isJaw ? 55 : 28),
+      endFreq: isJaw ? 92 : 50,
+      peakGain: trigger.gain * 0.56,
+      attack: 0.0025,
+      decay: isJaw ? 0.044 : 0.062,
+    });
 
     // Muted baize & rubber impact puff
-    if (noiseBuffer) {
-      const noise = audioCtx.createBufferSource();
-      noise.buffer = noiseBuffer;
-      const filter = audioCtx.createBiquadFilter();
-      filter.type = "lowpass";
-      filter.frequency.setValueAtTime((isJaw ? 720 : 340) + trigger.brightness * 360, t0);
-
-      const nGain = audioCtx.createGain();
-      nGain.gain.setValueAtTime(0.0001, t0);
-      nGain.gain.linearRampToValueAtTime(trigger.gain * 0.28, t0 + 0.002);
-      nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.045);
-
-      noise.connect(filter);
-      filter.connect(nGain);
-      nGain.connect(dest);
-      noise.start(t0);
-      noise.stop(t0 + 0.05);
-    }
+    playNoiseBurst(audioCtx, dest, noiseBuffer, {
+      startTime: t0,
+      filterType: "lowpass",
+      frequency: (isJaw ? 720 : 340) + trigger.brightness * 360,
+      peakGain: trigger.gain * 0.28,
+      attack: 0.002,
+      decay: 0.045,
+    });
   };
 
   const playPocketDrop = (
@@ -232,56 +259,49 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
     const t0 = audioCtx.currentTime + trigger.delaySeconds;
 
     // Two-stage authentic pocket drop: leather throat knock -> descending ball-rail settle taps
-    const taps: readonly { readonly offset: number; readonly f0: number; readonly f1: number; readonly amp: number; readonly dur: number }[] = [
+    const taps: readonly {
+      readonly offset: number;
+      readonly f0: number;
+      readonly f1: number;
+      readonly amp: number;
+      readonly dur: number;
+    }[] = [
       { offset: 0, f0: 245 + trigger.speedRatio * 60, f1: 125, amp: 0.46, dur: 0.045 },
       { offset: 0.072, f0: 185, f1: 105, amp: 0.3, dur: 0.05 },
       { offset: 0.148, f0: 150, f1: 88, amp: 0.2, dur: 0.055 },
     ];
 
     for (const tap of taps) {
-      const start = t0 + tap.offset;
-      const osc = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(tap.f0, start);
-      osc.frequency.exponentialRampToValueAtTime(tap.f1, start + tap.dur);
-
-      g.gain.setValueAtTime(0.0001, start);
-      g.gain.linearRampToValueAtTime(trigger.gain * tap.amp, start + 0.003);
-      g.gain.exponentialRampToValueAtTime(0.0001, start + tap.dur);
-
-      osc.connect(g);
-      g.connect(dest);
-      osc.start(start);
-      osc.stop(start + tap.dur + 0.005);
+      playToneEnvelope(audioCtx, dest, {
+        type: "triangle",
+        startTime: t0 + tap.offset,
+        startFreq: tap.f0,
+        endFreq: tap.f1,
+        peakGain: trigger.gain * tap.amp,
+        attack: 0.003,
+        decay: tap.dur,
+      });
     }
 
     // Soft pocket net/leather rustle
-    if (noiseBuffer) {
-      const noise = audioCtx.createBufferSource();
-      noise.buffer = noiseBuffer;
-      const filter = audioCtx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(520, t0);
-      filter.Q.setValueAtTime(0.9, t0);
-
-      const nGain = audioCtx.createGain();
-      nGain.gain.setValueAtTime(0.0001, t0);
-      nGain.gain.linearRampToValueAtTime(trigger.gain * 0.24, t0 + 0.01);
-      nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
-
-      noise.connect(filter);
-      filter.connect(nGain);
-      nGain.connect(dest);
-      noise.start(t0);
-      noise.stop(t0 + 0.15);
-    }
+    playNoiseBurst(audioCtx, dest, noiseBuffer, {
+      startTime: t0,
+      filterType: "bandpass",
+      frequency: 520,
+      q: 0.9,
+      peakGain: trigger.gain * 0.24,
+      attack: 0.01,
+      decay: 0.14,
+    });
   };
 
   return {
     unlock() {
+      if (ctx && ctx.state === "running") {
+        return;
+      }
       const audioCtx = ensureContext();
-      if (audioCtx && audioCtx.state === "suspended") {
+      if (audioCtx && audioCtx.state !== "running") {
         void audioCtx.resume();
       }
     },
@@ -294,17 +314,13 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
       syncMasterGain();
     },
     playEvents(events: readonly PhysicsEvent[]) {
-      if (muted || volume <= 0 || events.length === 0) {
-        return;
-      }
       const audioCtx = ctx;
       const dest = compressor;
       if (!audioCtx || !dest || audioCtx.state !== "running") {
         return;
       }
 
-      // Pass masterVolume: 1 to planner because hardware masterGain already scales output smoothly
-      const triggers = planSoundTriggers(events, { muted: false, masterVolume: 1 });
+      const triggers = planSoundTriggers(events, { muted: muted || volume <= 0 });
       for (const trigger of triggers) {
         if (trigger.kind === "cue_strike") {
           playCueStrike(audioCtx, dest, trigger);

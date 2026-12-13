@@ -2,7 +2,6 @@ import type { PhysicsEvent } from "../core/types";
 
 export interface SoundPlannerOptions {
   readonly muted?: boolean;
-  readonly masterVolume?: number;
 }
 
 export type SoundTrigger =
@@ -52,9 +51,7 @@ export function planSoundTriggers(
   events: readonly PhysicsEvent[],
   options: SoundPlannerOptions = {},
 ): SoundTrigger[] {
-  const muted = options.muted ?? false;
-  const masterVolume = clamp01(options.masterVolume ?? 1);
-  if (muted || masterVolume <= 0 || events.length === 0) {
+  if (options.muted || events.length === 0) {
     return [];
   }
 
@@ -65,7 +62,7 @@ export function planSoundTriggers(
   for (const event of events) {
     if (event.kind === "cue_strike") {
       const speedNorm = clamp01(event.speed / 6.2);
-      const gain = clamp01((0.16 + Math.pow(speedNorm, 0.72) * 0.78) * masterVolume);
+      const gain = clamp01(0.16 + Math.pow(speedNorm, 0.72) * 0.78);
       triggers.push({
         kind: "cue_strike",
         gain,
@@ -82,7 +79,7 @@ export function planSoundTriggers(
       }
     } else if (event.kind === "pot") {
       const speedRatio = clamp01(event.speed / 4.0);
-      const gain = clamp01((0.35 + speedRatio * 0.55) * masterVolume);
+      const gain = clamp01(0.35 + speedRatio * 0.55);
       triggers.push({
         kind: "pot",
         gain,
@@ -100,7 +97,7 @@ export function planSoundTriggers(
 
   selectedBalls.forEach((ev, index) => {
     const norm = clamp01(ev.impulse / 0.72);
-    const gain = clamp01((0.08 + Math.pow(norm, 0.65) * 0.88) * polyAttenuation * masterVolume);
+    const gain = clamp01((0.08 + Math.pow(norm, 0.65) * 0.88) * polyAttenuation);
     triggers.push({
       kind: "ball_ball",
       gain,
@@ -114,7 +111,7 @@ export function planSoundTriggers(
   const selectedCushions = cushionHits.slice(0, MAX_CUSHION_THUDS_PER_FRAME);
   selectedCushions.forEach((ev, index) => {
     const norm = clamp01(ev.impulse / 0.85);
-    const gain = clamp01((0.1 + Math.pow(norm, 0.68) * 0.82) * masterVolume);
+    const gain = clamp01(0.1 + Math.pow(norm, 0.68) * 0.82);
     triggers.push({
       kind: "cushion",
       gain,

@@ -57,46 +57,64 @@ describe("Sound planner consuming PracticeSession impulse events", () => {
       { kind: "pot", ballId: 1, pocketId: "top-right", speed: 1.4 },
     ];
 
-    const triggers = planSoundTriggers(events, { muted: false, masterVolume: 0.8 });
+    const triggers = planSoundTriggers(events, { muted: false });
     expect(triggers.some((t) => t.kind === "cue_strike")).toBe(true);
     expect(triggers.some((t) => t.kind === "cushion" && !t.isJaw)).toBe(true);
     expect(triggers.some((t) => t.kind === "cushion" && t.isJaw)).toBe(true);
     expect(triggers.some((t) => t.kind === "pot")).toBe(true);
 
-    const mutedTriggers = planSoundTriggers(events, { muted: true, masterVolume: 0.8 });
+    const mutedTriggers = planSoundTriggers(events, { muted: true });
     expect(mutedTriggers).toHaveLength(0);
-
-    const zeroVolTriggers = planSoundTriggers(events, { muted: false, masterVolume: 0 });
-    expect(zeroVolTriggers).toHaveLength(0);
   });
 });
 
 describe("Table viewport responsive sizing across desktop resolutions", () => {
+  const TOP_BAR_H = 42;
+  const COLLAPSIBLE_TOOLBAR_H = 38;
+  const BOTTOM_DOCK_H = 66;
+
   const resolutions = [
-    { name: "1280x720", windowW: 1280, windowH: 720, topBarH: 44 },
-    { name: "1440x900", windowW: 1440, windowH: 900, topBarH: 44 },
-    { name: "1920x1080", windowW: 1920, windowH: 1080, topBarH: 44 },
+    { name: "1280x720", windowW: 1280, windowH: 720 },
+    { name: "1440x900", windowW: 1440, windowH: 900 },
+    { name: "1920x1080", windowW: 1920, windowH: 1080 },
   ];
 
   for (const res of resolutions) {
-    it(`occupies at least 80% of the viewport cleanly centered at ${res.name}`, () => {
+    it(`occupies at least 80% of the stage, stays centered, and has zero HUD overlap at ${res.name}`, () => {
       const stageW = res.windowW;
-      const stageH = res.windowH - res.topBarH;
+      const stageH = res.windowH - TOP_BAR_H - BOTTOM_DOCK_H;
       const vp = computeTableViewport(stageW, stageH, 1, STANDARD_TABLE_DIMENSIONS);
 
       const outerPad = vp.cushionThickness + vp.railThickness;
+      const frameLeft = vp.playLeft - outerPad;
+      const frameTop = vp.playTop - outerPad;
       const frameW = vp.playWidth + outerPad * 2;
       const frameH = vp.playHeight + outerPad * 2;
 
-      // Table frame fits strictly inside the stage without clipping
-      expect(vp.playLeft - outerPad).toBeGreaterThanOrEqual(0);
-      expect(vp.playTop - outerPad).toBeGreaterThanOrEqual(0);
-      expect(vp.playLeft + vp.playWidth + outerPad).toBeLessThanOrEqual(stageW + 0.5);
-      expect(vp.playTop + vp.playHeight + outerPad).toBeLessThanOrEqual(stageH + 0.5);
+      // Strictly inside stage -> zero overlap with top bar and bottom dock (power & cue-tip panels)
+      expect(frameLeft).toBeGreaterThanOrEqual(0);
+      expect(frameTop).toBeGreaterThanOrEqual(0);
+      expect(frameLeft + frameW).toBeLessThanOrEqual(stageW + 0.5);
+      expect(frameTop + frameH).toBeLessThanOrEqual(stageH + 0.5);
 
-      // Table occupies >= 80% of the stage bounding area (and dominant visual proportion of full window)
+      // Symmetrically centered horizontally & vertically within 1px
+      const rightMargin = stageW - (frameLeft + frameW);
+      const bottomMargin = stageH - (frameTop + frameH);
+      expect(Math.abs(frameLeft - rightMargin)).toBeLessThanOrEqual(1);
+      expect(Math.abs(frameTop - bottomMargin)).toBeLessThanOrEqual(1);
+
+      // Table occupies >= 80% of the playable viewport stage area
       const stageAreaRatio = (frameW * frameH) / (stageW * stageH);
       expect(stageAreaRatio).toBeGreaterThanOrEqual(0.8);
+
+      // Expanding the collapsible toolbar still keeps the table unclipped with zero overlap
+      const expandedStageH = stageH - COLLAPSIBLE_TOOLBAR_H;
+      const expandedVp = computeTableViewport(stageW, expandedStageH, 1, STANDARD_TABLE_DIMENSIONS);
+      const expOuter = expandedVp.cushionThickness + expandedVp.railThickness;
+      expect(expandedVp.playTop - expOuter).toBeGreaterThanOrEqual(0);
+      expect(expandedVp.playTop + expandedVp.playHeight + expOuter).toBeLessThanOrEqual(
+        expandedStageH + 0.5,
+      );
     });
   }
 });

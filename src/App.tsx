@@ -89,7 +89,9 @@ export function App() {
   const [isFastForwarding, setIsFastForwarding] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [volume, setVolume] = useState<number>(DEFAULT_AUDIO_VOLUME);
+  const [isToolbarOpen, setIsToolbarOpen] = useState<boolean>(false);
 
+  const lastNonZeroVolumeRef = useRef<number>(DEFAULT_AUDIO_VOLUME);
   const tipOffsetRef = useRef<CueTipOffset>(tipOffset);
   tipOffsetRef.current = tipOffset;
   const cueBallStyleRef = useRef<CueBallStyle>(cueBallStyle);
@@ -178,8 +180,8 @@ export function App() {
     const unlockOnGesture = () => {
       soundEngineRef.current?.unlock();
     };
-    window.addEventListener("pointerdown", unlockOnGesture, { once: true });
-    window.addEventListener("keydown", unlockOnGesture, { once: true });
+    window.addEventListener("pointerdown", unlockOnGesture);
+    window.addEventListener("keydown", unlockOnGesture);
     return () => {
       window.removeEventListener("pointerdown", unlockOnGesture);
       window.removeEventListener("keydown", unlockOnGesture);
@@ -498,6 +500,8 @@ export function App() {
       return;
     }
 
+    soundEngineRef.current?.unlock();
+
     // Step 1: Left-click while unlocked -> lock current aim direction
     // Preserve exact angle if user just fine-tuned (wheel / arrows / Shift) or is zoomed in via Z loupe
     if (!aimRef.current.isLocked) {
@@ -547,11 +551,17 @@ export function App() {
 
   const handleToggleMute = () => {
     soundEngineRef.current?.unlock();
-    setIsMuted((prev) => {
-      const next = !prev;
-      soundEngineRef.current?.setMuted(next);
-      return next;
-    });
+    const currentlyMuted = isMuted || volume <= 0;
+    if (currentlyMuted) {
+      const restoredVol = volume > 0 ? volume : lastNonZeroVolumeRef.current;
+      setVolume(restoredVol);
+      setIsMuted(false);
+      soundEngineRef.current?.setVolume(restoredVol);
+      soundEngineRef.current?.setMuted(false);
+    } else {
+      setIsMuted(true);
+      soundEngineRef.current?.setMuted(true);
+    }
   };
 
   const handleVolumeChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -559,7 +569,11 @@ export function App() {
     const nextVol = Number(event.target.value) / 100;
     setVolume(nextVol);
     soundEngineRef.current?.setVolume(nextVol);
-    if (nextVol > 0 && isMuted) {
+    if (nextVol <= 0) {
+      setIsMuted(true);
+      soundEngineRef.current?.setMuted(true);
+    } else {
+      lastNonZeroVolumeRef.current = nextVol;
       setIsMuted(false);
       soundEngineRef.current?.setMuted(false);
     }
@@ -597,6 +611,9 @@ export function App() {
           : { text: "自由瞄准", className: "ready" };
 
   const maxTipOffsetRatio = sessionRef.current.getSnapshot().physics.maxTipOffsetRatio;
+  const effectiveMuted = isMuted || volume <= 0;
+  const activeGuidelineLabel =
+    GUIDELINE_OPTIONS.find((opt) => opt.value === guidelineLevel)?.label ?? "练习";
 
   return (
     <div className="app-shell">
@@ -604,7 +621,7 @@ export function App() {
         <div className="brand">
           <span className="brand-dot" />
           <h1>2D 硬核斯诺克模拟器</h1>
-          <span className="badge">12ft 标准台 · 自由练球</span>
+          <span className="badge">12ft 标准台</span>
         </div>
 
         <div className="status-group">
@@ -612,46 +629,16 @@ export function App() {
           <span className="metric">已落袋：{pottedCount}</span>
           <span className="metric">已击杆数：{shotCount}</span>
 
-          <div className="segmented-toggle" role="group" aria-label="辅助线档位">
-            {GUIDELINE_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className={`seg-btn ${guidelineLevel === opt.value ? "active" : ""}`}
-                onClick={() => handleGuidelineChange(opt.value)}
-                title="切换辅助线档位（快捷键 G）"
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="segmented-toggle" role="group" aria-label="母球样式">
-            <button
-              type="button"
-              className={`seg-btn ${cueBallStyle === "classic" ? "active" : ""}`}
-              onClick={() => setCueBallStyle("classic")}
-            >
-              纯白母球
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${cueBallStyle === "pro-cup" ? "active" : ""}`}
-              onClick={() => setCueBallStyle("pro-cup")}
-            >
-              6红点训练球
-            </button>
-          </div>
-
           <div className="audio-control" aria-label="音效控制">
             <button
               type="button"
-              className={`mute-btn ${isMuted ? "is-muted" : ""}`}
+              className={`mute-btn ${effectiveMuted ? "is-muted" : ""}`}
               onClick={handleToggleMute}
-              title={isMuted ? "取消静音" : "静音"}
-              aria-label={isMuted ? "取消静音" : "静音"}
+              title={effectiveMuted ? "取消静音" : "静音"}
+              aria-label={effectiveMuted ? "取消静音" : "静音"}
+              aria-pressed={effectiveMuted}
             >
-              {isMuted ? "静音" : "音效"}
+              {effectiveMuted ? "静音" : "音效"}
             </button>
             <input
               type="range"
@@ -659,18 +646,78 @@ export function App() {
               min={0}
               max={100}
               step={5}
-              value={isMuted ? 0 : Math.round(volume * 100)}
+              value={effectiveMuted ? 0 : Math.round(volume * 100)}
               onChange={handleVolumeChange}
               onPointerUp={(event) => event.currentTarget.blur()}
               aria-label="主音量"
             />
           </div>
 
+          <button
+            type="button"
+            className={`toolbar-toggle-btn ${isToolbarOpen ? "is-open" : ""}`}
+            onClick={() => setIsToolbarOpen((prev) => !prev)}
+            aria-expanded={isToolbarOpen}
+            aria-controls="collapsible-practice-toolbar"
+          >
+            工具栏 · {activeGuidelineLabel} {isToolbarOpen ? "▴" : "▾"}
+          </button>
+
           <button type="button" className="reset-btn" onClick={handleReset}>
             重新摆球
           </button>
         </div>
       </header>
+
+      {isToolbarOpen && (
+        <div
+          id="collapsible-practice-toolbar"
+          className="collapsible-toolbar"
+          role="region"
+          aria-label="折叠工具栏"
+        >
+          <div className="toolbar-section">
+            <span className="toolbar-label">辅助线 (G)</span>
+            <div className="segmented-toggle" role="group" aria-label="辅助线档位">
+              {GUIDELINE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`seg-btn ${guidelineLevel === opt.value ? "active" : ""}`}
+                  onClick={() => handleGuidelineChange(opt.value)}
+                  title="切换辅助线档位（快捷键 G）"
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="toolbar-section">
+            <span className="toolbar-label">母球样式</span>
+            <div className="segmented-toggle" role="group" aria-label="母球样式">
+              <button
+                type="button"
+                className={`seg-btn ${cueBallStyle === "classic" ? "active" : ""}`}
+                onClick={() => setCueBallStyle("classic")}
+              >
+                纯白母球
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${cueBallStyle === "pro-cup" ? "active" : ""}`}
+                onClick={() => setCueBallStyle("pro-cup")}
+              >
+                6红点训练球
+              </button>
+            </div>
+          </div>
+
+          <span className="toolbar-shortcuts">
+            滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 局部放大 · 按住 Space 3× 快进
+          </span>
+        </div>
+      )}
 
       <main className="table-stage" ref={containerRef}>
         <canvas
@@ -688,56 +735,56 @@ export function App() {
         {isFastForwarding && phase === "SIMULATING" && (
           <div className="stage-badge ff-badge">3× 无损快进中 · 松开 Space 恢复常速</div>
         )}
-
-        <div className="hud-footer">
-          <span className="hint">
-            {isCuePotted
-              ? "母球落袋 · 点击右上角「重新摆球」继续练球"
-              : phase === "SIMULATING"
-                ? "按住 Space 键可 3× 无损快进收尾滚动"
-                : isAngleLocked
-                  ? "方向已锁定：滚轮 / ←→ / Shift+移鼠可 0.02° 微调，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
-                  : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 局部放大 · 左键锁定方向"}
-          </span>
-
-          <div className="hud-right-controls">
-            <div className={`power-panel ${isAngleLocked ? "active" : ""}`}>
-              <span className="angle-readout" title="当前瞄准角度（0.02° 微调精度）">
-                {aimAngleDegText}
-              </span>
-              <span className="panel-divider" />
-              <label className="power-label" htmlFor="cue-power-slider">
-                出杆力度
-              </label>
-              <input
-                id="cue-power-slider"
-                type="range"
-                className="power-slider"
-                min={1}
-                max={100}
-                step={1}
-                value={Math.round(powerRatio * 100)}
-                onChange={handlePowerChange}
-                onPointerUp={(event) => event.currentTarget.blur()}
-                disabled={phase === "SIMULATING" || isCuePotted}
-              />
-              <span className="power-value">{Math.round(powerRatio * 100)}%</span>
-              {isAngleLocked && phase === "AIMING" && (
-                <button type="button" className="unlock-btn" onClick={unlockAim}>
-                  解锁方向
-                </button>
-              )}
-            </div>
-
-            <CueTipControl
-              offset={tipOffset}
-              maxTipOffsetRatio={maxTipOffsetRatio}
-              disabled={phase === "SIMULATING" || isCuePotted}
-              onChange={setTipOffset}
-            />
-          </div>
-        </div>
       </main>
+
+      <footer className="bottom-dock">
+        <span className="hint">
+          {isCuePotted
+            ? "母球落袋 · 点击右上角「重新摆球」继续练球"
+            : phase === "SIMULATING"
+              ? "按住 Space 键可 3× 无损快进收尾滚动"
+              : isAngleLocked
+                ? "方向已锁定：滚轮 / ←→ / Shift 0.02° 微调，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
+                : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 放大 · 左键锁定方向"}
+        </span>
+
+        <div className="hud-right-controls">
+          <div className={`power-panel ${isAngleLocked ? "active" : ""}`}>
+            <span className="angle-readout" title="当前瞄准角度（0.02° 微调精度）">
+              {aimAngleDegText}
+            </span>
+            <span className="panel-divider" />
+            <label className="power-label" htmlFor="cue-power-slider">
+              出杆力度
+            </label>
+            <input
+              id="cue-power-slider"
+              type="range"
+              className="power-slider"
+              min={1}
+              max={100}
+              step={1}
+              value={Math.round(powerRatio * 100)}
+              onChange={handlePowerChange}
+              onPointerUp={(event) => event.currentTarget.blur()}
+              disabled={phase === "SIMULATING" || isCuePotted}
+            />
+            <span className="power-value">{Math.round(powerRatio * 100)}%</span>
+            {isAngleLocked && phase === "AIMING" && (
+              <button type="button" className="unlock-btn" onClick={unlockAim}>
+                解锁方向
+              </button>
+            )}
+          </div>
+
+          <CueTipControl
+            offset={tipOffset}
+            maxTipOffsetRatio={maxTipOffsetRatio}
+            disabled={phase === "SIMULATING" || isCuePotted}
+            onChange={setTipOffset}
+          />
+        </div>
+      </footer>
     </div>
   );
 }

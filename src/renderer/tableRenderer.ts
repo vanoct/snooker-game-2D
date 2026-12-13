@@ -1,5 +1,6 @@
 import { getTableSpots } from "../core/config";
 import { buildTableGeometry } from "../core/pockets";
+import { createSeededRng } from "../core/prng";
 import { rotateVectorByQuat } from "../core/quat";
 import type {
   AimPreview,
@@ -81,15 +82,13 @@ function drawClothGrain(
   }
 
   // Fine deterministic micro-wool fiber speckle for tactile cloth depth
-  let rng = 0x2468ace1;
+  const rng = createSeededRng(0x2468ace1);
   const speckleCount = Math.min(2600, Math.floor((width * height) / 360));
   for (let i = 0; i < speckleCount; i++) {
-    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
-    const rx = (rng >>> 8) / 16777216;
-    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
-    const ry = (rng >>> 8) / 16777216;
-    const bright = (rng & 1) === 0;
-    ctx.fillStyle = bright ? "rgba(255, 255, 255, 0.02)" : "rgba(0, 0, 0, 0.028)";
+    const rx = rng();
+    const ry = rng();
+    const tone = rng();
+    ctx.fillStyle = tone > 0.52 ? "rgba(255, 255, 255, 0.02)" : "rgba(0, 0, 0, 0.028)";
     ctx.fillRect(left + rx * width, top + ry * height, 1.4, 1.4);
   }
 
@@ -172,22 +171,76 @@ function drawWoodRailGrain(
     ctx.stroke();
   }
 
-  // Highlight streaks along rail bevel
-  ctx.strokeStyle = "rgba(255, 206, 158, 0.14)";
-  ctx.lineWidth = 2;
+  // Vertical wood grain streaks along left & right mahogany rails
+  const leftBandW = innerX - frameX;
+  const rightBandX = innerX + innerW;
+  const rightBandW = frameX + frameW - rightBandX;
+  for (let i = 0; i < 14; i++) {
+    const t = i / 14;
+    const xLeft = frameX + t * leftBandW;
+    ctx.beginPath();
+    ctx.moveTo(xLeft, frameY);
+    ctx.bezierCurveTo(
+      xLeft + Math.sin(i * 1.4) * 2.5,
+      frameY + frameH * 0.34,
+      xLeft - Math.cos(i * 1.6) * 2.5,
+      frameY + frameH * 0.68,
+      xLeft,
+      frameY + frameH,
+    );
+    ctx.stroke();
+
+    const xRight = rightBandX + t * rightBandW;
+    ctx.beginPath();
+    ctx.moveTo(xRight, frameY);
+    ctx.bezierCurveTo(
+      xRight - Math.sin(i * 1.8) * 2.5,
+      frameY + frameH * 0.34,
+      xRight + Math.cos(i * 1.2) * 2.5,
+      frameY + frameH * 0.68,
+      xRight,
+      frameY + frameH,
+    );
+    ctx.stroke();
+  }
+
+  // Subtle 45-degree corner miter joint lines on the walnut rail frame
+  ctx.strokeStyle = "rgba(22, 8, 2, 0.42)";
+  ctx.lineWidth = 1.2;
+  const miters: readonly (readonly [number, number, number, number])[] = [
+    [frameX, frameY, innerX, innerY],
+    [frameX + frameW, frameY, innerX + innerW, innerY],
+    [frameX, frameY + frameH, innerX, innerY + innerH],
+    [frameX + frameW, frameY + frameH, innerX + innerW, innerY + innerH],
+  ];
+  for (const [x0, y0, x1, y1] of miters) {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+
+  // Satin lacquer bevel sheen along outer frame edge
+  ctx.strokeStyle = "rgba(255, 214, 170, 0.2)";
+  ctx.lineWidth = 1.8;
   drawRoundedRectPath(
     ctx,
-    frameX + 3,
-    frameY + 3,
-    frameW - 6,
-    frameH - 6,
+    frameX + 2.5,
+    frameY + 2.5,
+    frameW - 5,
+    frameH - 5,
     Math.max(4, cornerRadius - 2),
   );
   ctx.stroke();
 
+  // Warm inner brass-to-walnut bevel ridge framing the baize cushions
+  ctx.strokeStyle = "rgba(255, 200, 145, 0.14)";
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(innerX - 2, innerY - 2, innerW + 4, innerH + 4);
+
   // Inner dark lip between wood rail and baize cushion
-  ctx.strokeStyle = "rgba(18, 7, 3, 0.65)";
-  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "rgba(18, 7, 3, 0.72)";
+  ctx.lineWidth = 2.6;
   ctx.strokeRect(innerX, innerY, innerW, innerH);
 
   ctx.restore();
@@ -294,11 +347,23 @@ function drawBrassPocketCastings(
 
   const makeBrassGradient = (x0: number, y0: number, x1: number, y1: number) => {
     const g = ctx.createLinearGradient(x0, y0, x1, y1);
-    g.addColorStop(0, "#f0dca0");
-    g.addColorStop(0.35, "#cfa964");
-    g.addColorStop(0.7, "#a67d3b");
-    g.addColorStop(1, "#7c5822");
+    g.addColorStop(0, "#f9eac0");
+    g.addColorStop(0.24, "#e2bf78");
+    g.addColorStop(0.48, "#fff2ca");
+    g.addColorStop(0.72, "#a97e3b");
+    g.addColorStop(1, "#6f4d1b");
     return g;
+  };
+
+  const drawBrassPin = (px: number, py: number, radius: number) => {
+    ctx.beginPath();
+    ctx.arc(px, py, radius, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(56, 36, 10, 0.6)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(px - radius * 0.25, py - radius * 0.25, radius * 0.55, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 245, 210, 0.65)";
+    ctx.fill();
   };
 
   // Clip brass castings cleanly to the outer rounded table frame
@@ -306,7 +371,7 @@ function drawBrassPocketCastings(
   drawRoundedRectPath(ctx, frameX, frameY, frameW, frameH, cornerRadius);
   ctx.clip();
 
-  // 4 Corner L-plates hugging the mahogany frame corners (Poolians-style clean brass corner castings)
+  // 4 Corner L-plates hugging the mahogany frame corners (brushed cast brass with inner bevel & pins)
   const corners = [
     { x: frameX, y: frameY, sx: 1, sy: 1 },
     { x: frameX + frameW, y: frameY, sx: -1, sy: 1 },
@@ -314,6 +379,7 @@ function drawBrassPocketCastings(
     { x: frameX + frameW, y: frameY + frameH, sx: -1, sy: -1 },
   ];
 
+  const pinR = Math.max(1.4, railT * 0.065);
   for (const c of corners) {
     ctx.save();
     ctx.translate(c.x, c.y);
@@ -329,9 +395,23 @@ function drawBrassPocketCastings(
 
     ctx.fillStyle = makeBrassGradient(0, 0, plateSpan, plateSpan);
     ctx.fill();
-    ctx.strokeStyle = "rgba(42, 24, 6, 0.55)";
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = "rgba(42, 24, 6, 0.62)";
+    ctx.lineWidth = 1.25;
     ctx.stroke();
+
+    // Inner specular bevel rim along the brass casting
+    ctx.beginPath();
+    ctx.moveTo(plateSpan - 3, 2.5);
+    ctx.lineTo(plateSpan - railT * 0.14 - 2.5, railT * 1.04 - 2);
+    ctx.quadraticCurveTo(railT * 0.9, railT * 0.9, railT * 1.04 - 2, plateSpan - railT * 0.14 - 2.5);
+    ctx.lineTo(2.5, plateSpan - 3);
+    ctx.strokeStyle = "rgba(255, 246, 206, 0.5)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Countersunk brass mounting pins
+    drawBrassPin(plateSpan * 0.78, railT * 0.46, pinR);
+    drawBrassPin(railT * 0.46, plateSpan * 0.78, pinR);
 
     ctx.restore();
   }
@@ -356,9 +436,20 @@ function drawBrassPocketCastings(
 
     ctx.fillStyle = makeBrassGradient(-midPlateHalfW, 0, midPlateHalfW, railT);
     ctx.fill();
-    ctx.strokeStyle = "rgba(42, 24, 6, 0.55)";
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = "rgba(42, 24, 6, 0.62)";
+    ctx.lineWidth = 1.25;
     ctx.stroke();
+
+    // Top brushed highlight line & mounting pins
+    ctx.beginPath();
+    ctx.moveTo(-midPlateHalfW + 3, 2.2);
+    ctx.lineTo(midPlateHalfW - 3, 2.2);
+    ctx.strokeStyle = "rgba(255, 246, 206, 0.52)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    drawBrassPin(-midPlateHalfW * 0.64, railT * 0.48, pinR);
+    drawBrassPin(midPlateHalfW * 0.64, railT * 0.48, pinR);
 
     ctx.restore();
   }
@@ -479,6 +570,28 @@ export function createStaticTableCanvas(
       vp.cushionThickness,
     );
 
+    // Soft under-lip ambient occlusion shadow cast onto the baize bed beneath each cushion rail
+    const aoDepth = Math.max(7, vp.scale * 0.024);
+    const aoGrad = ctx.createLinearGradient(
+      a.x,
+      a.y,
+      a.x + seg.nx * aoDepth,
+      a.y + seg.ny * aoDepth,
+    );
+    aoGrad.addColorStop(0, "rgba(2, 16, 8, 0.42)");
+    aoGrad.addColorStop(0.45, "rgba(2, 16, 8, 0.16)");
+    aoGrad.addColorStop(1, "rgba(2, 16, 8, 0)");
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.lineTo(b.x + seg.nx * aoDepth, b.y + seg.ny * aoDepth);
+    ctx.lineTo(a.x + seg.nx * aoDepth, a.y + seg.ny * aoDepth);
+    ctx.closePath();
+    ctx.fillStyle = aoGrad;
+    ctx.fill();
+    ctx.restore();
+
     // Directional 3D cushion slope shading with crisp taut rubber nose edge
     const grad = ctx.createLinearGradient(
       a.x - seg.nx * vp.cushionThickness,
@@ -492,10 +605,10 @@ export function createStaticTableCanvas(
     grad.addColorStop(1, "#0a3f23");
 
     ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.48)";
-    ctx.shadowBlur = Math.max(2.5, vp.scale * 0.008);
-    ctx.shadowOffsetX = seg.nx * Math.max(1, vp.scale * 0.0035);
-    ctx.shadowOffsetY = seg.ny * Math.max(1, vp.scale * 0.0035);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.54)";
+    ctx.shadowBlur = Math.max(4, vp.scale * 0.013);
+    ctx.shadowOffsetX = seg.nx * Math.max(1.5, vp.scale * 0.005);
+    ctx.shadowOffsetY = seg.ny * Math.max(1.5, vp.scale * 0.005);
     ctx.fillStyle = grad;
     ctx.fill();
     ctx.restore();

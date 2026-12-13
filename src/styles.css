@@ -32,9 +32,9 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  height: 44px;
+  height: 42px;
   padding: 0 16px;
-  background: rgba(10, 15, 19, 0.88);
+  background: rgba(10, 15, 19, 0.92);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(8px);
   flex-shrink: 0;
@@ -190,6 +190,56 @@ body,
   cursor: pointer;
 }
 
+.toolbar-toggle-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.toolbar-toggle-btn:hover,
+.toolbar-toggle-btn.is-open {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #bbf7d0;
+}
+
+.collapsible-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  height: 38px;
+  padding: 0 16px;
+  background: rgba(13, 20, 26, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.toolbar-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.toolbar-label {
+  font-size: 12px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.toolbar-shortcuts {
+  font-size: 12px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .table-stage {
   position: relative;
   flex: 1;
@@ -247,35 +297,43 @@ body,
   background: rgba(255, 255, 255, 0.14);
 }
 
-.hud-footer {
-  position: absolute;
-  left: 20px;
-  right: 20px;
-  bottom: 14px;
+.bottom-dock {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  pointer-events: none;
+  height: 66px;
+  padding: 0 16px;
+  background: rgba(10, 15, 19, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(8px);
+  flex-shrink: 0;
 }
 
 .hud-right-controls {
   display: flex;
-  align-items: flex-end;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .cue-tip-panel {
-  pointer-events: auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 4px 10px 4px 6px;
+}
+
+.cue-tip-meta {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  background: rgba(9, 13, 16, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
-  padding: 10px 12px;
-  backdrop-filter: blur(8px);
+  justify-content: center;
+  gap: 4px;
+  min-width: 112px;
 }
 
 .cue-tip-header {
@@ -283,7 +341,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .cue-tip-title {
@@ -347,12 +405,12 @@ body,
 
 .cue-tip-marker {
   position: absolute;
-  width: 13px;
-  height: 13px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: #c81e2b;
-  border: 2px solid #ffffff;
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
@@ -390,29 +448,29 @@ body,
 }
 
 .hint {
+  flex: 1;
+  min-width: 0;
   font-size: 12px;
-  color: rgba(226, 232, 240, 0.8);
-  background: rgba(9, 13, 16, 0.72);
-  padding: 6px 12px;
-  border-radius: 6px;
+  color: rgba(226, 232, 240, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .power-panel {
-  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 10px;
-  background: rgba(9, 13, 16, 0.86);
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  padding: 8px 14px;
+  padding: 8px 12px;
   border-radius: 10px;
-  backdrop-filter: blur(8px);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .power-panel.active {
   border-color: rgba(250, 204, 21, 0.65);
-  box-shadow: 0 0 18px rgba(250, 204, 21, 0.18);
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.18);
 }
 
 .power-label {
@@ -422,7 +480,7 @@ body,
 }
 
 .power-slider {
-  width: 210px;
+  width: 165px;
   accent-color: #eab308;
   cursor: pointer;
 }
