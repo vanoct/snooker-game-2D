@@ -65,6 +65,16 @@ function formatDegrees(angleRad: number): string {
   return `${deg.toFixed(2)}°`;
 }
 
+function describePowerPace(powerRatio: number): string {
+  const pct = Math.round(powerRatio * 100);
+  if (pct < 15) return "轻贴";
+  if (pct < 25) return "轻推";
+  if (pct < 45) return "1库";
+  if (pct < 70) return "2库";
+  if (pct < 90) return "3库";
+  return "爆冲";
+}
+
 function buildDefaultPlacementPreview(session: PracticeSession): CuePlacementPreview {
   const snap = session.getSnapshot();
   const defPos = findDefaultDZonePlacement(snap.balls, snap.table);
@@ -1074,6 +1084,12 @@ export function App() {
               disabled={controlsDisabled}
             />
             <span className="power-value">{Math.round(powerRatio * 100)}%</span>
+            <span
+              className="power-pace-tag"
+              title="按标准 12ft 斯诺克球台开球线平击顶库的估算库数参考"
+            >
+              {describePowerPace(powerRatio)}
+            </span>
             {isAngleLocked && phase === "AIMING" && (
               <button type="button" className="unlock-btn" onClick={unlockAim}>
                 解锁方向

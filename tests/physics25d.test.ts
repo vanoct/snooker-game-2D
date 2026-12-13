@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getTableSpots, STANDARD_TABLE_DIMENSIONS } from "../src/core/config";
 import { createPracticeSession } from "../src/core/practiceSession";
 
 function stepUntilFirstCushion(
@@ -386,5 +387,55 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
 
     expect(Math.hypot(cueLate.vx, cueLate.vy)).toBeGreaterThan(0.3);
     expect(Math.abs(headingLate - headingMid)).toBeLessThan((2 * Math.PI) / 180);
+  });
+
+  it("matches intuitive snooker pace benchmarks: 30% cleanly pots the centre blue ball into a corner pocket, and 25%/50%/100% scale by cushion lengths", () => {
+    const spots = getTableSpots(STANDARD_TABLE_DIMENSIONS);
+    const r = STANDARD_TABLE_DIMENSIONS.ballRadius;
+    const cornerX = STANDARD_TABLE_DIMENSIONS.width;
+    const cornerY = 0;
+
+    // 1. Blue ball on centre spot (x=1.7845, y=0.889), cue ball 0.90m behind along the exact straight line to top-right corner pocket
+    const pDx = cornerX - spots.blue.x;
+    const pDy = cornerY - spots.blue.y;
+    const pLen = Math.hypot(pDx, pDy);
+    const ux = pDx / pLen;
+    const uy = pDy / pLen;
+
+    const potSession = createPracticeSession({
+      seed: 13,
+      initialBalls: [
+        { id: 0, kind: "cue" as const, points: 0, x: spots.blue.x - ux * 0.9, y: spots.blue.y - uy * 0.9 },
+        { id: 19, kind: "blue" as const, points: 5, x: spots.blue.x, y: spots.blue.y },
+      ],
+    });
+    potSession.strike({ angleRad: Math.atan2(uy, ux), power: 0.3 });
+    const potEnd = potSession.runUntilSettled();
+    expect(potEnd.balls.find((b) => b.kind === "blue")!.potted).toBe(true);
+
+    // 2. Open-table baulk-line pace scale (firing straight toward top cushion):
+    const countCushions = (power: number) => {
+      const s = createPracticeSession({
+        seed: 14,
+        initialBalls: [
+          {
+            id: 0,
+            kind: "cue" as const,
+            points: 0,
+            x: STANDARD_TABLE_DIMENSIONS.baulkLineX,
+            y: STANDARD_TABLE_DIMENSIONS.height * 0.5,
+          },
+        ],
+      });
+      s.strike({ angleRad: 0, power });
+      const end = s.runUntilSettled();
+      return end.shotEvents.filter((e) => e.kind === "cushion").length;
+    };
+
+    // 25% reaches 1 cushion, 50% reaches >= 2 cushions, 100% reaches >= 3 cushions (nearly 4 table lengths)
+    expect(r).toBeGreaterThan(0);
+    expect(countCushions(0.25)).toBeGreaterThanOrEqual(1);
+    expect(countCushions(0.5)).toBeGreaterThanOrEqual(2);
+    expect(countCushions(1.0)).toBeGreaterThanOrEqual(3);
   });
 });
