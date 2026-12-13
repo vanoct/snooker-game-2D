@@ -1,14 +1,17 @@
-export type BallKind =
-  | "cue"
-  | "red"
-  | "yellow"
-  | "green"
-  | "brown"
-  | "blue"
-  | "pink"
-  | "black";
+export type ColorBallKind = "yellow" | "green" | "brown" | "blue" | "pink" | "black";
 
-export type SessionPhase = "AIMING" | "SIMULATING";
+export type BallKind = "cue" | "red" | ColorBallKind;
+
+export type PracticeMode = "rule-break" | "free-table";
+
+export type SessionPhase = "PLACING_CUE_BALL" | "AIMING" | "SIMULATING" | "FRAME_OVER";
+
+export type BallOn =
+  | { readonly kind: "red" }
+  | { readonly kind: "any-color" }
+  | { readonly kind: "color"; readonly color: ColorBallKind };
+
+export type NominationSource = "auto" | "manual" | null;
 
 export type PocketId =
   | "top-left"
@@ -192,10 +195,45 @@ export interface AimPreview {
   readonly hit: AimHit;
 }
 
+export interface CuePlacementPreview {
+  readonly x: number;
+  readonly y: number;
+  readonly isValid: boolean;
+  readonly blockingBallIds: readonly number[];
+}
+
+export interface ShotRuleOutcome {
+  readonly isFoul: boolean;
+  readonly foulPoints: number;
+  readonly foulReasons: readonly string[];
+  readonly pointsScored: number;
+  readonly firstBallHitKind: BallKind | null;
+  readonly pottedKinds: readonly BallKind[];
+  readonly respottedColors: readonly ColorBallKind[];
+  readonly enteredRespottedBlack: boolean;
+  readonly frameEnded: boolean;
+}
+
+export interface RuleState {
+  readonly mode: PracticeMode;
+  readonly ballOn: BallOn;
+  readonly nominatedColor: ColorBallKind | null;
+  readonly nominationSource: NominationSource;
+  readonly frameScore: number;
+  readonly opponentScore: number;
+  readonly currentBreak: number;
+  readonly highestBreak: number;
+  readonly remainingPoints: number;
+  readonly redsRemaining: number;
+  readonly isRespottedBlack: boolean;
+  readonly lastOutcome: ShotRuleOutcome | null;
+}
+
 export interface StrikeInput {
   readonly angleRad: number;
   readonly power: number;
   readonly tipOffset?: CueTipOffset;
+  readonly nominatedColor?: ColorBallKind;
 }
 
 export interface SessionSnapshot {
@@ -206,18 +244,27 @@ export interface SessionSnapshot {
   readonly shotCount: number;
   readonly recentEvents: readonly PhysicsEvent[];
   readonly shotEvents: readonly PhysicsEvent[];
+  readonly rules: RuleState;
 }
 
 export interface PracticeSessionOptions {
   readonly seed: number;
+  readonly mode?: PracticeMode;
   readonly table?: Partial<TableDimensions>;
   readonly physics?: Partial<PhysicsConfig>;
   readonly initialBalls?: readonly InitialBallPlacement[];
+  readonly initialScores?: {
+    readonly frameScore?: number;
+    readonly opponentScore?: number;
+  };
 }
 
 export interface PracticeSession {
   getSnapshot(): SessionSnapshot;
   computeAimPreview(angleRad: number): AimPreview | null;
+  previewCueBallPlacement(x: number, y: number): CuePlacementPreview;
+  placeCueBall(x: number, y: number): boolean;
+  nominateColor(color: ColorBallKind): boolean;
   strike(shot: StrikeInput): void;
   step(dtSeconds: number, timeScale?: number): SessionSnapshot;
   runUntilSettled(maxSimSeconds?: number): SessionSnapshot;

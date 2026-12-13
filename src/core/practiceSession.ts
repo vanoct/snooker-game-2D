@@ -2,16 +2,30 @@ import { computeAimPreview as computeTableAimPreview } from "./aimPreview";
 import { DEFAULT_PHYSICS_CONFIG, STANDARD_TABLE_DIMENSIONS } from "./config";
 import { applyCueStrike, stepPhysicsFixed } from "./physics";
 import { buildTableGeometry } from "./pockets";
+import { IDENTITY_QUAT } from "./quat";
 import { createBallsFromPlacements, createStandardOpeningRack } from "./rack";
+import {
+  computeRemainingPoints,
+  deriveInitialBallOn,
+  evaluateCueBallPlacement,
+  evaluateShotRules,
+  isColorBall,
+} from "./rules";
 import type {
+  BallOn,
   BallSnapshot,
   BallState,
+  ColorBallKind,
+  CuePlacementPreview,
+  NominationSource,
   PhysicsConfig,
   PhysicsEvent,
+  PracticeMode,
   PracticeSession,
   PracticeSessionOptions,
   SessionPhase,
   SessionSnapshot,
+  ShotRuleOutcome,
   StrikeInput,
   TableDimensions,
 } from "./types";
@@ -36,15 +50,25 @@ export function createPracticeSession(
     ...DEFAULT_PHYSICS_CONFIG,
     ...options.physics,
   });
+  const mode: PracticeMode = options.mode ?? "free-table";
   const geometry = buildTableGeometry(table);
 
   let currentSeed = options.seed;
-  let phase: SessionPhase = "AIMING";
   let shotCount = 0;
   let timeAccumulator = 0;
   let pendingStepEvents: PhysicsEvent[] = [];
   let recentEvents: PhysicsEvent[] = [];
   let shotEvents: PhysicsEvent[] = [];
+
+  let highestBreak = 0;
+  let frameScore = options.initialScores?.frameScore ?? 0;
+  let opponentScore = options.initialScores?.opponentScore ?? 0;
+  let currentBreak = 0;
+  let isRespottedBlack = false;
+  let nominatedColor: ColorBallKind | null = null;
+  let nominationSource: NominationSource = null;
+  let activeShotTargetColor: ColorBallKind | null = null;
+  let lastOutcome: ShotRuleOutcome | null = null;
 
   const createInitialBalls = (seed: number): BallState[] =>
     options.initialBalls
@@ -52,16 +76,75 @@ export function createPracticeSession(
       : createStandardOpeningRack(table, physics, seed);
 
   let balls: BallState[] = createInitialBalls(currentSeed);
+  let ballOn: BallOn = deriveInitialBallOn(balls);
+  let phase: SessionPhase =
+    mode === "rule-break" && !options.initialBalls ? "PLACING_CUE_BALL" : "AIMING";
 
-  const getSnapshot = (): SessionSnapshot => ({
-    phase,
-    table,
-    physics,
-    balls: balls.map(cloneBallSnapshot),
-    shotCount,
-    recentEvents: [...recentEvents],
-    shotEvents: [...shotEvents],
-  });
+  if (phase === "PLACING_CUE_BALL") {
+    const cue = balls.find((b) => b.kind === "cue");
+    if (cue) {
+      cue.potted = true;
+    }
+  }
+
+  const getSnapshot = (): SessionSnapshot => {
+    const redsRemaining = balls.filter((b) => b.kind === "red" && !b.potted).length;
+    return {
+      phase,
+      table,
+      physics,
+      balls: balls.map(cloneBallSnapshot),
+      shotCount,
+      recentEvents: [...recentEvents],
+      shotEvents: [...shotEvents],
+      rules: {
+        mode,
+        ballOn,
+        nominatedColor,
+        nominationSource,
+        frameScore,
+        opponentScore,
+        currentBreak,
+        highestBreak,
+        remainingPoints: computeRemainingPoints(balls, ballOn, phase, isRespottedBlack),
+        redsRemaining,
+        isRespottedBlack,
+        lastOutcome,
+      },
+    };
+  };
+
+  const finalizeShot = (completedShotEvents: readonly PhysicsEvent[]): void => {
+    if (mode === "rule-break") {
+      const result = evaluateShotRules({
+        balls,
+        shotEvents: completedShotEvents,
+        ballOn,
+        targetColorForShot: activeShotTargetColor,
+        frameScore,
+        opponentScore,
+        currentBreak,
+        highestBreak,
+        isRespottedBlack,
+        table,
+      });
+
+      phase = result.nextPhase;
+      ballOn = result.nextBallOn;
+      frameScore = result.frameScore;
+      opponentScore = result.opponentScore;
+      currentBreak = result.currentBreak;
+      highestBreak = result.highestBreak;
+      isRespottedBlack = result.isRespottedBlack;
+      lastOutcome = result.outcome;
+      nominatedColor = null;
+      nominationSource = null;
+      activeShotTargetColor = null;
+    } else {
+      phase = "AIMING";
+    }
+    timeAccumulator = 0;
+  };
 
   const advanceFixedTick = (tickEvents: PhysicsEvent[]): void => {
     const stillMoving = stepPhysicsFixed(
@@ -73,8 +156,7 @@ export function createPracticeSession(
       tickEvents,
     );
     if (!stillMoving) {
-      phase = "AIMING";
-      timeAccumulator = 0;
+      finalizeShot([...shotEvents, ...tickEvents]);
     }
   };
 
@@ -82,6 +164,45 @@ export function createPracticeSession(
     getSnapshot,
     computeAimPreview(angleRad: number) {
       return computeTableAimPreview(balls, angleRad, table, geometry);
+    },
+    previewCueBallPlacement(x: number, y: number): CuePlacementPreview {
+      return evaluateCueBallPlacement(x, y, balls, table);
+    },
+    placeCueBall(x: number, y: number): boolean {
+      if (phase !== "PLACING_CUE_BALL") {
+        return false;
+      }
+      const preview = evaluateCueBallPlacement(x, y, balls, table);
+      if (!preview.isValid) {
+        return false;
+      }
+      const cueBall = balls.find((b) => b.kind === "cue");
+      if (!cueBall) {
+        return false;
+      }
+      cueBall.x = preview.x;
+      cueBall.y = preview.y;
+      cueBall.vx = 0;
+      cueBall.vy = 0;
+      cueBall.omegaX = 0;
+      cueBall.omegaY = 0;
+      cueBall.omegaZ = 0;
+      cueBall.quat = { ...IDENTITY_QUAT };
+      cueBall.potted = false;
+      phase = "AIMING";
+      return true;
+    },
+    nominateColor(color: ColorBallKind): boolean {
+      if (mode !== "rule-break" || phase !== "AIMING" || ballOn.kind !== "any-color") {
+        return false;
+      }
+      const onTable = balls.some((b) => b.kind === color && !b.potted);
+      if (!onTable) {
+        return false;
+      }
+      nominatedColor = color;
+      nominationSource = "manual";
+      return true;
     },
     strike(shot: StrikeInput): void {
       if (phase !== "AIMING") {
@@ -94,6 +215,26 @@ export function createPracticeSession(
       const cueBall = balls.find((b) => b.kind === "cue" && !b.potted);
       if (!cueBall) {
         return;
+      }
+
+      // Resolve effective target colour before striking on an any-color turn:
+      // explicit strike arg > manual nomination > smart auto-lock along aim ray
+      activeShotTargetColor = null;
+      if (mode === "rule-break" && ballOn.kind === "any-color") {
+        if (shot.nominatedColor && balls.some((b) => b.kind === shot.nominatedColor && !b.potted)) {
+          nominatedColor = shot.nominatedColor;
+          nominationSource = "manual";
+          activeShotTargetColor = shot.nominatedColor;
+        } else if (nominationSource === "manual" && nominatedColor !== null) {
+          activeShotTargetColor = nominatedColor;
+        } else {
+          const preview = computeTableAimPreview(balls, shot.angleRad, table, geometry);
+          if (preview && preview.hit.kind === "ball" && isColorBall(preview.hit.ballKind)) {
+            nominatedColor = preview.hit.ballKind;
+            nominationSource = "auto";
+            activeShotTargetColor = preview.hit.ballKind;
+          }
+        }
       }
 
       const strikeEvent = applyCueStrike(
@@ -160,8 +301,23 @@ export function createPracticeSession(
         currentSeed = seed;
       }
       balls = createInitialBalls(currentSeed);
-      phase = "AIMING";
+      ballOn = deriveInitialBallOn(balls);
+      phase = mode === "rule-break" && !options.initialBalls ? "PLACING_CUE_BALL" : "AIMING";
+      if (phase === "PLACING_CUE_BALL") {
+        const cue = balls.find((b) => b.kind === "cue");
+        if (cue) {
+          cue.potted = true;
+        }
+      }
       shotCount = 0;
+      frameScore = options.initialScores?.frameScore ?? 0;
+      opponentScore = options.initialScores?.opponentScore ?? 0;
+      currentBreak = 0;
+      isRespottedBlack = false;
+      nominatedColor = null;
+      nominationSource = null;
+      activeShotTargetColor = null;
+      lastOutcome = null;
       timeAccumulator = 0;
       pendingStepEvents = [];
       recentEvents = [];

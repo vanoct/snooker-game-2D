@@ -2,7 +2,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createSnookerSoundEngine, type SnookerSoundEngine } from "./audio/soundEngine";
 import { CueTipControl } from "./components/CueTipControl";
 import { createPracticeSession } from "./core/practiceSession";
-import type { CueTipOffset, PracticeSession, SessionPhase } from "./core/types";
+import {
+  COLOR_LABELS_ZH,
+  COLOR_POINTS,
+  findDefaultDZonePlacement,
+  isColorBall,
+} from "./core/rules";
+import type {
+  ColorBallKind,
+  CuePlacementPreview,
+  CueTipOffset,
+  PracticeSession,
+  RuleState,
+  SessionPhase,
+} from "./core/types";
 import {
   type CameraState,
   createDefaultCamera,
@@ -19,6 +32,7 @@ import {
   createStaticTableCanvas,
   type GuidelineLevel,
   renderTableFrame,
+  type RuleVisualState,
 } from "./renderer/tableRenderer";
 
 const INITIAL_RACK_SEED = 20260101;
@@ -37,33 +51,74 @@ const GUIDELINE_OPTIONS: readonly { readonly value: GuidelineLevel; readonly lab
   { value: "hardcore", label: "硬核" },
 ];
 
+const NOMINATION_KEY_MAP: Record<string, ColorBallKind> = {
+  "2": "yellow",
+  "3": "green",
+  "4": "brown",
+  "5": "blue",
+  "6": "pink",
+  "7": "black",
+};
+
 function formatDegrees(angleRad: number): string {
   const deg = (((angleRad * 180) / Math.PI) % 360 + 360) % 360;
   return `${deg.toFixed(2)}°`;
 }
 
+function buildDefaultPlacementPreview(session: PracticeSession): CuePlacementPreview {
+  const snap = session.getSnapshot();
+  const defPos = findDefaultDZonePlacement(snap.balls, snap.table);
+  return session.previewCueBallPlacement(defPos.x, defPos.y);
+}
+
+function resolveHighlightedColor(
+  rules: RuleState,
+  aim: AimVisualState,
+): RuleVisualState["highlightedColor"] {
+  if (rules.ballOn.kind === "color") {
+    return { color: rules.ballOn.color, source: "clearance" };
+  }
+  if (rules.ballOn.kind === "any-color") {
+    if (rules.nominationSource === "manual" && rules.nominatedColor !== null) {
+      return { color: rules.nominatedColor, source: "manual" };
+    }
+    if (aim.preview && aim.preview.hit.kind === "ball" && isColorBall(aim.preview.hit.ballKind)) {
+      return { color: aim.preview.hit.ballKind, source: "auto" };
+    }
+  }
+  return null;
+}
+
 export function App() {
   const sessionRef = useRef<PracticeSession | null>(null);
   if (sessionRef.current === null) {
-    sessionRef.current = createPracticeSession({ seed: INITIAL_RACK_SEED });
+    sessionRef.current = createPracticeSession({
+      seed: INITIAL_RACK_SEED,
+      mode: "rule-break",
+    });
   }
   const soundEngineRef = useRef<SnookerSoundEngine | null>(null);
   if (soundEngineRef.current === null) {
     soundEngineRef.current = createSnookerSoundEngine(DEFAULT_AUDIO_VOLUME);
   }
 
+  const initialSnapshot = sessionRef.current.getSnapshot();
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<TableViewport | null>(null);
   const staticTableRef = useRef<HTMLCanvasElement | null>(null);
   const cushionImpactsRef = useRef<CushionImpactVisual[]>([]);
-  const cameraRef = useRef<CameraState>(
-    createDefaultCamera(sessionRef.current.getSnapshot().table),
+  const cameraRef = useRef<CameraState>(createDefaultCamera(initialSnapshot.table));
+  const placementPreviewRef = useRef<CuePlacementPreview | null>(
+    initialSnapshot.phase === "PLACING_CUE_BALL"
+      ? buildDefaultPlacementPreview(sessionRef.current)
+      : null,
   );
 
   const lastShiftPointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const hasFineTunedRef = useRef<boolean>(false);
-  const prevPhaseRef = useRef<SessionPhase>("AIMING");
+  const prevPhaseRef = useRef<SessionPhase>(initialSnapshot.phase);
   const loupeHeldRef = useRef<boolean>(false);
   const fastForwardHeldRef = useRef<boolean>(false);
 
@@ -75,10 +130,12 @@ export function App() {
     preview: sessionRef.current.computeAimPreview(0),
   });
 
-  const [phase, setPhase] = useState<SessionPhase>("AIMING");
-  const [shotCount, setShotCount] = useState<number>(0);
-  const [pottedCount, setPottedCount] = useState<number>(0);
-  const [isCuePotted, setIsCuePotted] = useState<boolean>(false);
+  const [phase, setPhase] = useState<SessionPhase>(initialSnapshot.phase);
+  const [rules, setRules] = useState<RuleState>(initialSnapshot.rules);
+  const [autoLockedColor, setAutoLockedColor] = useState<ColorBallKind | null>(null);
+  const [isPlacementValid, setIsPlacementValid] = useState<boolean>(
+    placementPreviewRef.current?.isValid ?? true,
+  );
   const [isAngleLocked, setIsAngleLocked] = useState<boolean>(false);
   const [powerRatio, setPowerRatio] = useState<number>(DEFAULT_POWER_RATIO);
   const [aimAngleDegText, setAimAngleDegText] = useState<string>(formatDegrees(0));
@@ -97,16 +154,29 @@ export function App() {
   const cueBallStyleRef = useRef<CueBallStyle>(cueBallStyle);
   cueBallStyleRef.current = cueBallStyle;
 
-  const updateAimAngle = useCallback((nextAngleRad: number) => {
-    const session = sessionRef.current;
-    const preview = session ? session.computeAimPreview(nextAngleRad) : null;
-    aimRef.current = {
-      ...aimRef.current,
-      angleRad: nextAngleRad,
-      preview,
-    };
-    setAimAngleDegText(formatDegrees(nextAngleRad));
+  const syncAutoLockedColor = useCallback((session: PracticeSession) => {
+    const snap = session.getSnapshot();
+    const highlighted = resolveHighlightedColor(snap.rules, aimRef.current);
+    const nextAuto = highlighted?.source === "auto" ? highlighted.color : null;
+    setAutoLockedColor((prev) => (prev === nextAuto ? prev : nextAuto));
   }, []);
+
+  const updateAimAngle = useCallback(
+    (nextAngleRad: number) => {
+      const session = sessionRef.current;
+      const preview = session ? session.computeAimPreview(nextAngleRad) : null;
+      aimRef.current = {
+        ...aimRef.current,
+        angleRad: nextAngleRad,
+        preview,
+      };
+      setAimAngleDegText(formatDegrees(nextAngleRad));
+      if (session) {
+        syncAutoLockedColor(session);
+      }
+    },
+    [syncAutoLockedColor],
+  );
 
   const nudgeAimAngle = useCallback(
     (deltaRad: number) => {
@@ -141,16 +211,48 @@ export function App() {
     };
   }, []);
 
-  const syncUiFromSnapshot = useCallback((session: PracticeSession) => {
-    const snap = session.getSnapshot();
-    const potted = snap.balls.filter((b) => b.potted && b.kind !== "cue").length;
-    const cuePotted = snap.balls.some((b) => b.kind === "cue" && b.potted);
+  const syncUiFromSnapshot = useCallback(
+    (session: PracticeSession) => {
+      const snap = session.getSnapshot();
+      setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
+      setRules((prev) => {
+        if (
+          prev.ballOn.kind === snap.rules.ballOn.kind &&
+          (prev.ballOn.kind !== "color" ||
+            (snap.rules.ballOn.kind === "color" && prev.ballOn.color === snap.rules.ballOn.color)) &&
+          prev.nominatedColor === snap.rules.nominatedColor &&
+          prev.nominationSource === snap.rules.nominationSource &&
+          prev.frameScore === snap.rules.frameScore &&
+          prev.opponentScore === snap.rules.opponentScore &&
+          prev.currentBreak === snap.rules.currentBreak &&
+          prev.highestBreak === snap.rules.highestBreak &&
+          prev.remainingPoints === snap.rules.remainingPoints &&
+          prev.redsRemaining === snap.rules.redsRemaining &&
+          prev.isRespottedBlack === snap.rules.isRespottedBlack &&
+          prev.lastOutcome === snap.rules.lastOutcome
+        ) {
+          return prev;
+        }
+        return snap.rules;
+      });
+      syncAutoLockedColor(session);
+    },
+    [syncAutoLockedColor],
+  );
 
-    setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
-    setShotCount((prev) => (prev === snap.shotCount ? prev : snap.shotCount));
-    setPottedCount((prev) => (prev === potted ? prev : potted));
-    setIsCuePotted((prev) => (prev === cuePotted ? prev : cuePotted));
-  }, []);
+  const confirmCurrentCuePlacement = useCallback(() => {
+    const session = sessionRef.current;
+    const preview = placementPreviewRef.current;
+    if (!session || !preview || !preview.isValid) {
+      return;
+    }
+    if (session.placeCueBall(preview.x, preview.y)) {
+      placementPreviewRef.current = null;
+      hasFineTunedRef.current = false;
+      updateAimAngle(0);
+      syncUiFromSnapshot(session);
+    }
+  }, [syncUiFromSnapshot, updateAimAngle]);
 
   const rebuildCanvasSize = useCallback(() => {
     const canvas = canvasRef.current;
@@ -211,6 +313,27 @@ export function App() {
 
       if (isTextEditableTarget(event.target)) {
         return;
+      }
+
+      const session = sessionRef.current;
+      if (session) {
+        const snap = session.getSnapshot();
+        if (event.key === "Enter" && snap.phase === "PLACING_CUE_BALL") {
+          event.preventDefault();
+          soundEngineRef.current?.unlock();
+          confirmCurrentCuePlacement();
+          return;
+        }
+
+        // Manual colour nomination via keys 2~7 (yellow..black) during any-color turn
+        const mappedColor = NOMINATION_KEY_MAP[event.key];
+        if (mappedColor && snap.phase === "AIMING" && snap.rules.ballOn.kind === "any-color") {
+          event.preventDefault();
+          if (session.nominateColor(mappedColor)) {
+            syncUiFromSnapshot(session);
+          }
+          return;
+        }
       }
 
       if (event.key === "ArrowLeft") {
@@ -279,7 +402,7 @@ export function App() {
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleWindowBlur);
     };
-  }, [handleGuidelineChange, nudgeAimAngle, unlockAim]);
+  }, [confirmCurrentCuePlacement, handleGuidelineChange, nudgeAimAngle, syncUiFromSnapshot, unlockAim]);
 
   // Attach non-passive wheel listener on canvas so preventDefault works cleanly across all browsers
   useEffect(() => {
@@ -323,20 +446,29 @@ export function App() {
         const activeScale = fastForwardHeldRef.current ? FAST_FORWARD_SCALE : 1;
         const snapshot = session.step(dt, activeScale);
 
-        // Synchronously refresh aim preview on the exact transition frame back to AIMING
-        // so the canvas never flashes a 1-frame stale guideline from the previous shot
+        // Synchronously refresh aim preview or D-Zone placement preview on exact transition frame
         if (prevPhaseRef.current === "SIMULATING" && snapshot.phase === "AIMING") {
           hasFineTunedRef.current = false;
           aimRef.current = {
             ...aimRef.current,
             preview: session.computeAimPreview(aimRef.current.angleRad),
           };
+        } else if (prevPhaseRef.current !== "PLACING_CUE_BALL" && snapshot.phase === "PLACING_CUE_BALL") {
+          const defPreview = buildDefaultPlacementPreview(session);
+          placementPreviewRef.current = defPreview;
+          setIsPlacementValid(defPreview.isValid);
+          aimRef.current = {
+            ...aimRef.current,
+            isLocked: false,
+            preview: null,
+          };
+          setIsAngleLocked(false);
         }
         prevPhaseRef.current = snapshot.phase;
 
         syncUiFromSnapshot(session);
 
-        // Synthesize procedural Web Audio impulse sounds for cue strikes, ball clacks, cushions, and pots
+        // Trigger real sampled Web Audio impulse sounds for cue strikes, ball clacks, cushions, and pots
         if (snapshot.recentEvents.length > 0) {
           soundEngineRef.current?.playEvents(snapshot.recentEvents);
         }
@@ -375,6 +507,15 @@ export function App() {
           );
         }
 
+        const ruleVisuals: RuleVisualState = {
+          placementPreview:
+            snapshot.phase === "PLACING_CUE_BALL" ? placementPreviewRef.current : null,
+          highlightedColor:
+            snapshot.phase === "AIMING"
+              ? resolveHighlightedColor(snapshot.rules, aimRef.current)
+              : null,
+        };
+
         const ctx = canvas.getContext("2d");
         if (ctx) {
           renderTableFrame(
@@ -387,6 +528,7 @@ export function App() {
             cushionImpactsRef.current,
             now,
             cameraRef.current,
+            ruleVisuals,
           );
         }
       }
@@ -439,6 +581,14 @@ export function App() {
     }
 
     const snap = session.getSnapshot();
+    if (snap.phase === "PLACING_CUE_BALL") {
+      const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+      const preview = session.previewCueBallPlacement(worldPos.x, worldPos.y);
+      placementPreviewRef.current = preview;
+      setIsPlacementValid((prev) => (prev === preview.isValid ? prev : preview.isValid));
+      return;
+    }
+
     const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
     if (snap.phase !== "AIMING" || !cueActive) {
       lastShiftPointerRef.current = null;
@@ -484,6 +634,25 @@ export function App() {
       return;
     }
     const snap = session.getSnapshot();
+
+    if (snap.phase === "PLACING_CUE_BALL") {
+      if (event.button !== 0) {
+        return;
+      }
+      soundEngineRef.current?.unlock();
+      const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+      const preview = session.previewCueBallPlacement(worldPos.x, worldPos.y);
+      placementPreviewRef.current = preview;
+      setIsPlacementValid(preview.isValid);
+      if (preview.isValid && session.placeCueBall(preview.x, preview.y)) {
+        placementPreviewRef.current = null;
+        hasFineTunedRef.current = false;
+        updateAimAngle(0);
+        syncUiFromSnapshot(session);
+      }
+      return;
+    }
+
     const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
     if (snap.phase !== "AIMING" || !cueActive) {
       return;
@@ -502,8 +671,25 @@ export function App() {
 
     soundEngineRef.current?.unlock();
 
+    // On an any-color turn before locking aim, clicking directly on any colour ball explicitly nominates it
+    if (!aimRef.current.isLocked && snap.rules.ballOn.kind === "any-color") {
+      const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+      const pickRadius = snap.table.ballRadius * 1.45;
+      const clickedColorBall = snap.balls.find(
+        (b) =>
+          !b.potted &&
+          isColorBall(b.kind) &&
+          Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
+      );
+      if (clickedColorBall && isColorBall(clickedColorBall.kind)) {
+        if (session.nominateColor(clickedColorBall.kind)) {
+          syncUiFromSnapshot(session);
+        }
+        return;
+      }
+    }
+
     // Step 1: Left-click while unlocked -> lock current aim direction
-    // Preserve exact angle if user just fine-tuned (wheel / arrows / Shift) or is zoomed in via Z loupe
     if (!aimRef.current.isLocked) {
       const preserveCurrent =
         event.shiftKey || hasFineTunedRef.current || loupeHeldRef.current;
@@ -587,47 +773,150 @@ export function App() {
     setIsAngleLocked(false);
     setTipOffset({ x: 0, y: 0 });
     hasFineTunedRef.current = false;
-    prevPhaseRef.current = "AIMING";
     cushionImpactsRef.current = [];
-    session.resetRack();
-    aimRef.current = {
-      ...aimRef.current,
-      power: powerRatio,
-      isLocked: false,
-    };
-    updateAimAngle(0);
+    const nextSnap = session.resetRack();
+    prevPhaseRef.current = nextSnap.phase;
+
+    if (nextSnap.phase === "PLACING_CUE_BALL") {
+      const defPreview = buildDefaultPlacementPreview(session);
+      placementPreviewRef.current = defPreview;
+      setIsPlacementValid(defPreview.isValid);
+      aimRef.current = {
+        ...aimRef.current,
+        power: powerRatio,
+        isLocked: false,
+        preview: null,
+      };
+    } else {
+      placementPreviewRef.current = null;
+      aimRef.current = {
+        ...aimRef.current,
+        power: powerRatio,
+        isLocked: false,
+      };
+      updateAimAngle(0);
+    }
     syncUiFromSnapshot(session);
   };
-
-  const statusBadge =
-    phase === "SIMULATING"
-      ? isFastForwarding
-        ? { text: "3× 快进中", className: "running" }
-        : { text: "球体运动中", className: "running" }
-      : isCuePotted
-        ? { text: "母球落袋", className: "foul" }
-        : isAngleLocked
-          ? { text: "方向已锁定", className: "locked" }
-          : { text: "自由瞄准", className: "ready" };
 
   const maxTipOffsetRatio = sessionRef.current.getSnapshot().physics.maxTipOffsetRatio;
   const effectiveMuted = isMuted || volume <= 0;
   const activeGuidelineLabel =
     GUIDELINE_OPTIONS.find((opt) => opt.value === guidelineLevel)?.label ?? "练习";
 
+  const activeColorDisplay: ColorBallKind | null =
+    rules.ballOn.kind === "color"
+      ? rules.ballOn.color
+      : rules.ballOn.kind === "any-color"
+        ? rules.nominationSource === "manual"
+          ? rules.nominatedColor
+          : autoLockedColor
+        : null;
+
+  const ballOnLabel =
+    phase === "FRAME_OVER"
+      ? "单局已清台"
+      : rules.isRespottedBlack
+        ? "平分争黑 · 黑球 (7)"
+        : rules.ballOn.kind === "red"
+          ? `目标：红球（剩 ${rules.redsRemaining}）`
+          : rules.ballOn.kind === "any-color"
+            ? activeColorDisplay
+              ? `目标：${COLOR_LABELS_ZH[activeColorDisplay]} (${COLOR_POINTS[activeColorDisplay]})`
+              : "目标：任意彩球"
+            : `清彩：${COLOR_LABELS_ZH[rules.ballOn.color]} (${COLOR_POINTS[rules.ballOn.color]})`;
+
+  const ballOnDotClass =
+    rules.ballOn.kind === "red"
+      ? "red"
+      : activeColorDisplay
+        ? activeColorDisplay
+        : "any-color";
+
+  const controlsDisabled = phase !== "AIMING";
+  const canvasCursorClass =
+    phase === "PLACING_CUE_BALL"
+      ? isPlacementValid
+        ? "is-placing"
+        : "is-placing-invalid"
+      : isAngleLocked
+        ? "is-locked"
+        : "";
+
+  const stageNotice = (() => {
+    if (phase === "FRAME_OVER") {
+      return {
+        kind: "frame-over" as const,
+        text: `单局清台完成 · 局分 ${rules.frameScore} : ${rules.opponentScore} · 历史最高单杆 ${rules.highestBreak}`,
+      };
+    }
+    if (phase === "PLACING_CUE_BALL" && rules.isRespottedBlack) {
+      return {
+        kind: "respotted" as const,
+        text: "平分争黑！黑球已复位，请在开球区（D-Zone）放置母球",
+      };
+    }
+    if (phase !== "SIMULATING" && rules.lastOutcome?.isFoul) {
+      const respotSuffix =
+        rules.lastOutcome.respottedColors.length > 0
+          ? ` · 已复位${rules.lastOutcome.respottedColors.map((c) => COLOR_LABELS_ZH[c]).join("、")}`
+          : "";
+      return {
+        kind: "foul" as const,
+        text: `犯规 +${rules.lastOutcome.foulPoints} · ${rules.lastOutcome.foulReasons.join(" / ")}${respotSuffix}`,
+      };
+    }
+    if (phase === "PLACING_CUE_BALL") {
+      return {
+        kind: "info" as const,
+        text: isPlacementValid
+          ? "开球区摆球：移动光标选位，单击或按 Enter 确认放置母球"
+          : "位置与台面球重叠（< 2R + 0.5 mm），请移至开球区空白处",
+      };
+    }
+    return null;
+  })();
+
+  const bottomHint =
+    phase === "FRAME_OVER"
+      ? "本局已结束 · 点击「再来一局」或右上角「重新摆球」开启新的一局"
+      : phase === "PLACING_CUE_BALL"
+        ? "开球区（D-Zone）摆球：移动光标自动贴合边线 · 单击或按 Enter 确认落球"
+        : phase === "SIMULATING"
+          ? "按住 Space 键可 3× 无损快进收尾滚动"
+          : isAngleLocked
+            ? "方向已锁定：滚轮 / ←→ / Shift 微调 0.02°，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
+            : rules.ballOn.kind === "any-color"
+              ? "彩球回合：瞄准自动锁定彩球，点击台面彩球或按 2~7 手动指球 · 左键锁定方向"
+              : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 放大 · 左键锁定方向";
+
   return (
     <div className="app-shell">
       <header className="top-bar">
         <div className="brand">
           <span className="brand-dot" />
-          <h1>2D 硬核斯诺克模拟器</h1>
-          <span className="badge">12ft 标准台</span>
+          <h1>2D 硬核斯诺克</h1>
+          <span className="badge">规则清台练习</span>
         </div>
 
         <div className="status-group">
-          <span className={`phase-pill ${statusBadge.className}`}>{statusBadge.text}</span>
-          <span className="metric">已落袋：{pottedCount}</span>
-          <span className="metric">已击杆数：{shotCount}</span>
+          <span className={`ball-on-pill ${rules.isRespottedBlack ? "is-respotted" : ""}`}>
+            <span className={`ball-dot ${ballOnDotClass}`} />
+            {ballOnLabel}
+          </span>
+
+          <span className="metric-chip">
+            单杆 <strong>{rules.currentBreak}</strong>
+          </span>
+          <span className="metric-chip">
+            最高 <strong>{rules.highestBreak}</strong>
+          </span>
+          <span className="metric-chip">
+            剩余 <strong>{rules.remainingPoints}</strong>
+          </span>
+          <span className="metric-chip" title="本局得分 : 犯规罚分（平分进入争黑）">
+            局分 <strong>{rules.frameScore}:{rules.opponentScore}</strong>
+          </span>
 
           <div className="audio-control" aria-label="音效控制">
             <button
@@ -714,7 +1003,7 @@ export function App() {
           </div>
 
           <span className="toolbar-shortcuts">
-            滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 局部放大 · 按住 Space 3× 快进
+            数字键 2~7 手动指球 · 滚轮/←→ 微调 0.02° · Z 放大 · Space 快进
           </span>
         </div>
       )}
@@ -722,13 +1011,24 @@ export function App() {
       <main className="table-stage" ref={containerRef}>
         <canvas
           ref={canvasRef}
-          className={`snooker-canvas ${isAngleLocked ? "is-locked" : ""}`}
+          className={`snooker-canvas ${canvasCursorClass}`}
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
           onContextMenu={(event) => event.preventDefault()}
         />
 
-        {isLoupeActive && phase === "AIMING" && !isCuePotted && (
+        {stageNotice && (
+          <div className={`stage-notice ${stageNotice.kind}`}>
+            <span>{stageNotice.text}</span>
+            {stageNotice.kind === "frame-over" && (
+              <button type="button" className="frame-over-btn" onClick={handleReset}>
+                再来一局
+              </button>
+            )}
+          </div>
+        )}
+
+        {isLoupeActive && phase === "AIMING" && (
           <div className="stage-badge loupe-badge">局部放大 {LOUPE_TARGET_ZOOM.toFixed(1)}× · 松开 Z 恢复全桌</div>
         )}
 
@@ -738,15 +1038,7 @@ export function App() {
       </main>
 
       <footer className="bottom-dock">
-        <span className="hint">
-          {isCuePotted
-            ? "母球落袋 · 点击右上角「重新摆球」继续练球"
-            : phase === "SIMULATING"
-              ? "按住 Space 键可 3× 无损快进收尾滚动"
-              : isAngleLocked
-                ? "方向已锁定：滚轮 / ←→ / Shift 0.02° 微调，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
-                : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 放大 · 左键锁定方向"}
-        </span>
+        <span className="hint">{bottomHint}</span>
 
         <div className="hud-right-controls">
           <div className={`power-panel ${isAngleLocked ? "active" : ""}`}>
@@ -767,7 +1059,7 @@ export function App() {
               value={Math.round(powerRatio * 100)}
               onChange={handlePowerChange}
               onPointerUp={(event) => event.currentTarget.blur()}
-              disabled={phase === "SIMULATING" || isCuePotted}
+              disabled={controlsDisabled}
             />
             <span className="power-value">{Math.round(powerRatio * 100)}%</span>
             {isAngleLocked && phase === "AIMING" && (
@@ -780,7 +1072,7 @@ export function App() {
           <CueTipControl
             offset={tipOffset}
             maxTipOffsetRatio={maxTipOffsetRatio}
-            disabled={phase === "SIMULATING" || isCuePotted}
+            disabled={controlsDisabled}
             onChange={setTipOffset}
           />
         </div>

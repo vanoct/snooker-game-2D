@@ -2,10 +2,13 @@ import { getTableSpots } from "../core/config";
 import { buildTableGeometry } from "../core/pockets";
 import { createSeededRng } from "../core/prng";
 import { rotateVectorByQuat } from "../core/quat";
+import { COLOR_LABELS_ZH, COLOR_POINTS } from "../core/rules";
 import type {
   AimPreview,
   BallKind,
   BallSnapshot,
+  ColorBallKind,
+  CuePlacementPreview,
   PocketId,
   SessionSnapshot,
   TableDimensions,
@@ -34,6 +37,14 @@ export interface AimVisualState {
   readonly isLocked: boolean;
   readonly guidelineLevel: GuidelineLevel;
   readonly preview: AimPreview | null;
+}
+
+export interface RuleVisualState {
+  readonly placementPreview: CuePlacementPreview | null;
+  readonly highlightedColor: {
+    readonly color: ColorBallKind;
+    readonly source: "auto" | "manual" | "clearance";
+  } | null;
 }
 
 const BALL_COLORS: Record<
@@ -1294,6 +1305,170 @@ function drawPocketLoupeInset(
   ctx.restore();
 }
 
+function drawDZonePlacementOverlay(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  snapshot: SessionSnapshot,
+  preview: CuePlacementPreview,
+  radiusPx: number,
+  cueBallStyle: CueBallStyle,
+): void {
+  const baulkCenter = worldToCanvas(snapshot.table.baulkLineX, snapshot.table.height * 0.5, vp);
+  const dRadiusPx = snapshot.table.dZoneRadius * vp.scale;
+
+  // 1. Highlight legal D-Zone boundary cleanly so player sees valid area immediately
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(baulkCenter.x, baulkCenter.y, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
+  ctx.closePath();
+  ctx.fillStyle = preview.isValid
+    ? "rgba(74, 222, 128, 0.08)"
+    : "rgba(239, 68, 68, 0.08)";
+  ctx.fill();
+  ctx.strokeStyle = preview.isValid
+    ? "rgba(74, 222, 128, 0.65)"
+    : "rgba(248, 113, 113, 0.72)";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 2. Highlight any blocking balls when placement overlaps (< 2R + 0.5mm)
+  if (!preview.isValid && preview.blockingBallIds.length > 0) {
+    for (const blockId of preview.blockingBallIds) {
+      const blocker = snapshot.balls.find((b) => b.id === blockId && !b.potted);
+      if (!blocker) continue;
+      const bp = worldToCanvas(blocker.x, blocker.y, vp);
+      ctx.beginPath();
+      ctx.arc(bp.x, bp.y, radiusPx + 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  const pos = worldToCanvas(preview.x, preview.y, vp);
+
+  // 3. Preview cue ball silhouette or red semi-transparent forbidden ring
+  if (preview.isValid) {
+    const ghostBall: BallSnapshot = {
+      id: 0,
+      kind: "cue",
+      points: 0,
+      x: preview.x,
+      y: preview.y,
+      vx: 0,
+      vy: 0,
+      omegaX: 0,
+      omegaY: 0,
+      omegaZ: 0,
+      quat: { w: 1, x: 0, y: 0, z: 0 },
+      potted: false,
+    };
+    ctx.globalAlpha = 0.82;
+    drawBall(ctx, ghostBall, radiusPx, vp, cueBallStyle);
+    ctx.globalAlpha = 1;
+
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radiusPx + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(74, 222, 128, 0.9)";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  } else {
+    // Red semi-transparent forbidden circle per spec AC#1
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radiusPx + 2, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(239, 68, 68, 0.36)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(239, 68, 68, 0.95)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    const cross = radiusPx * 0.48;
+    ctx.beginPath();
+    ctx.moveTo(pos.x - cross, pos.y - cross);
+    ctx.lineTo(pos.x + cross, pos.y + cross);
+    ctx.moveTo(pos.x + cross, pos.y - cross);
+    ctx.lineTo(pos.x - cross, pos.y + cross);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawColorTargetHighlight(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  snapshot: SessionSnapshot,
+  highlighted: NonNullable<RuleVisualState["highlightedColor"]>,
+  radiusPx: number,
+  cameraZoom: number,
+): void {
+  const ball = snapshot.balls.find((b) => b.kind === highlighted.color && !b.potted);
+  if (!ball) {
+    return;
+  }
+
+  const pos = worldToCanvas(ball.x, ball.y, vp);
+  const invZoom = 1 / Math.max(1, cameraZoom);
+  const ringR = radiusPx + 5 * invZoom;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+  if (highlighted.source === "manual") {
+    ctx.strokeStyle = "rgba(250, 204, 21, 0.96)";
+    ctx.lineWidth = 2.4 * invZoom;
+  } else if (highlighted.source === "auto") {
+    ctx.setLineDash([5 * invZoom, 3 * invZoom]);
+    ctx.strokeStyle = "rgba(250, 204, 21, 0.85)";
+    ctx.lineWidth = 2 * invZoom;
+  } else {
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+    ctx.lineWidth = 1.9 * invZoom;
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Compact crisp badge above the locked colour ball
+  const prefix =
+    highlighted.source === "manual"
+      ? "指球"
+      : highlighted.source === "auto"
+        ? "锁定"
+        : "清彩";
+  const label = `${prefix} · ${COLOR_LABELS_ZH[highlighted.color]}(${COLOR_POINTS[highlighted.color]})`;
+  const fontSize = Math.max(9, 11 * invZoom);
+  ctx.font = `600 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+  const textW = ctx.measureText(label).width;
+  const padX = 6 * invZoom;
+  const boxW = textW + padX * 2;
+  const boxH = 18 * invZoom;
+  const boxX = pos.x - boxW * 0.5;
+  const preferAbove = pos.y - ringR - boxH - 5 * invZoom >= vp.playTop - vp.cushionThickness;
+  const boxY = preferAbove
+    ? pos.y - ringR - boxH - 5 * invZoom
+    : pos.y + ringR + 5 * invZoom;
+
+  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 5 * invZoom);
+  ctx.fillStyle = "rgba(8, 13, 17, 0.88)";
+  ctx.fill();
+  ctx.strokeStyle =
+    highlighted.source === "clearance"
+      ? "rgba(56, 189, 248, 0.7)"
+      : "rgba(250, 204, 21, 0.75)";
+  ctx.lineWidth = 1.1 * invZoom;
+  ctx.stroke();
+
+  ctx.fillStyle = highlighted.source === "clearance" ? "#bae6fd" : "#fef08a";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, pos.x, boxY + boxH * 0.5);
+  ctx.restore();
+}
+
 export function renderTableFrame(
   ctx: CanvasRenderingContext2D,
   staticTableCanvas: HTMLCanvasElement,
@@ -1304,6 +1479,7 @@ export function renderTableFrame(
   cushionImpacts: readonly CushionImpactVisual[] = [],
   nowMs: number = 0,
   camera?: Readonly<CameraState>,
+  ruleVisuals?: RuleVisualState,
 ): void {
   ctx.save();
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
@@ -1323,6 +1499,28 @@ export function renderTableFrame(
 
   for (const ball of snapshot.balls) {
     drawBall(ctx, ball, radiusPx, vp, cueBallStyle);
+  }
+
+  if (snapshot.phase === "PLACING_CUE_BALL" && ruleVisuals?.placementPreview) {
+    drawDZonePlacementOverlay(
+      ctx,
+      vp,
+      snapshot,
+      ruleVisuals.placementPreview,
+      radiusPx,
+      cueBallStyle,
+    );
+  }
+
+  if (snapshot.phase === "AIMING" && ruleVisuals?.highlightedColor) {
+    drawColorTargetHighlight(
+      ctx,
+      vp,
+      snapshot,
+      ruleVisuals.highlightedColor,
+      radiusPx,
+      camera?.zoom ?? 1,
+    );
   }
 
   if (snapshot.phase === "AIMING") {
