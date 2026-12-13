@@ -9,7 +9,7 @@ interface CueTipControlProps {
   readonly onChange: (next: CueTipOffset) => void;
 }
 
-const DIAL_SIZE = 54;
+const DIAL_SIZE = 136;
 const DIAL_RADIUS = DIAL_SIZE / 2;
 const KEYBOARD_STEP = 0.14;
 
@@ -22,6 +22,11 @@ function describeTipOffset(offset: CueTipOffset): string {
   else if (offset.x > 0.12) parts.push("右塞");
 
   return parts.length > 0 ? parts.join(" + ") : "正中平击";
+}
+
+function formatAxisPercent(value: number): string {
+  const pct = Math.round(value * 100);
+  return pct > 0 ? `+${pct}%` : `${pct}%`;
 }
 
 export function CueTipControl({
@@ -118,6 +123,11 @@ export function CueTipControl({
 
   return (
     <div className="cue-tip-panel" aria-label="母球击球点控制">
+      <div className="cue-tip-header">
+        <span className="cue-tip-title">击球点</span>
+        <span className="cue-tip-desc">{describeTipOffset(offset)}</span>
+      </div>
+
       <div
         ref={dialRef}
         className={`cue-tip-dial ${disabled ? "disabled" : ""}`}
@@ -129,6 +139,13 @@ export function CueTipControl({
         onDoubleClick={() => !disabled && onChange({ x: 0, y: 0 })}
         title="点击或拖拽调节高低杆与左右塞（W/A/S/D 微调，双击回中）"
       >
+        <div
+          className="cue-tip-mid-ring"
+          style={{
+            width: safeRingRadius,
+            height: safeRingRadius,
+          }}
+        />
         <div
           className="cue-tip-safe-ring"
           style={{
@@ -147,23 +164,18 @@ export function CueTipControl({
         />
       </div>
 
-      <div className="cue-tip-meta">
-        <div className="cue-tip-header">
-          <span className="cue-tip-title">击球点</span>
-          <span className="cue-tip-desc">{describeTipOffset(offset)}</span>
-        </div>
-
-        <div className="cue-tip-footer">
-          <span className="cue-tip-keys">W/A/S/D</span>
-          <button
-            type="button"
-            className="cue-tip-center-btn"
-            disabled={disabled || isCentered}
-            onClick={() => onChange({ x: 0, y: 0 })}
-          >
-            回中
-          </button>
-        </div>
+      <div className="cue-tip-footer">
+        <span className="cue-tip-coords">
+          {formatAxisPercent(offset.y)} / {formatAxisPercent(offset.x)}
+        </span>
+        <button
+          type="button"
+          className="cue-tip-center-btn"
+          disabled={disabled || isCentered}
+          onClick={() => onChange({ x: 0, y: 0 })}
+        >
+          回中
+        </button>
       </div>
     </div>
   );
