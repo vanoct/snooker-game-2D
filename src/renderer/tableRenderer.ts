@@ -1073,39 +1073,32 @@ function drawCushionImpacts(
     const life = 1 - age / impact.durationMs;
     const hitCanvas = worldToCanvas(impact.contactX, impact.contactY, vp);
 
-    // 1. Concave elastic rubber cushion dent strictly inward into the cushion body (local +Y = -normal)
-    const tangentAngle = Math.atan2(impact.nx, -impact.ny);
-    const dimpleHalfLen = radiusPx * (0.95 + impact.intensity * 0.65);
-    const dimpleDepth = Math.max(1.5, radiusPx * (0.14 + impact.intensity * 0.22) * life);
+    // 1. Subtle stiff steel-backed rubber micro-compression crease (only noticeable on firm hits;
+    // real snooker cushions compress ~1-2mm max and never look like a soft trampoline)
+    if (impact.intensity > 0.28) {
+      const firmFactor = Math.min(1, (impact.intensity - 0.28) / 0.72);
+      const tangentAngle = Math.atan2(impact.nx, -impact.ny);
+      const creaseHalfLen = radiusPx * (0.65 + firmFactor * 0.35);
+      const creaseDepth = Math.min(2.2, radiusPx * (0.04 + firmFactor * 0.065) * life);
 
-    ctx.save();
-    ctx.translate(hitCanvas.x, hitCanvas.y);
-    ctx.rotate(tangentAngle);
-    // Clip strictly to the cushion interior (y >= 0) so the dent can never bulge outward onto the cloth
-    ctx.beginPath();
-    ctx.rect(-dimpleHalfLen - 4, 0, (dimpleHalfLen + 4) * 2, dimpleDepth + 6);
-    ctx.clip();
+      ctx.save();
+      ctx.translate(hitCanvas.x, hitCanvas.y);
+      ctx.rotate(tangentAngle);
+      ctx.beginPath();
+      ctx.rect(-creaseHalfLen - 2, 0, (creaseHalfLen + 2) * 2, creaseDepth + 3);
+      ctx.clip();
 
-    // Concave pocket of cloth revealed as the rubber nose compresses inward into +Y
-    ctx.beginPath();
-    ctx.moveTo(-dimpleHalfLen, 0);
-    ctx.quadraticCurveTo(0, dimpleDepth * 1.9, dimpleHalfLen, 0);
-    ctx.closePath();
-    ctx.fillStyle = `rgba(14, 92, 52, ${(0.85 * life).toFixed(3)})`;
-    ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-creaseHalfLen, 0);
+      ctx.quadraticCurveTo(0, creaseDepth * 1.4, creaseHalfLen, 0);
+      ctx.strokeStyle = `rgba(3, 18, 9, ${(0.42 * life * firmFactor).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1, radiusPx * 0.09);
+      ctx.stroke();
+      ctx.restore();
+    }
 
-    // Subtle dark crease along the compressed rubber curve
-    ctx.beginPath();
-    ctx.moveTo(-dimpleHalfLen, 0);
-    ctx.quadraticCurveTo(0, dimpleDepth * 1.9, dimpleHalfLen, 0);
-    ctx.strokeStyle = `rgba(4, 22, 12, ${(0.65 * life * Math.min(1, 0.45 + impact.intensity)).toFixed(3)})`;
-    ctx.lineWidth = Math.max(1.2, radiusPx * 0.14);
-    ctx.stroke();
-    ctx.restore();
-
-    // 2. First-frame shutter-exposure bridge from exact rail tangent point to current ball position
-    // Eliminates the 60fps sub-frame "air bounce" illusion on fast cushion impacts
-    if (age <= 26) {
+    // 2. Single-frame subtle motion trail on very fast impacts only (avoids cartoon ghost-ball bounce)
+    if (age <= 18 && impact.intensity > 0.4) {
       const ball = snapshot.balls.find((b) => b.id === impact.ballId && !b.potted);
       if (ball) {
         const tangentCenter = worldToCanvas(
@@ -1116,11 +1109,10 @@ function drawCushionImpacts(
         const curCenter = worldToCanvas(ball.x, ball.y, vp);
         const gapPx = Math.hypot(curCenter.x - tangentCenter.x, curCenter.y - tangentCenter.y);
 
-        if (gapPx > radiusPx * 0.25 && gapPx < radiusPx * 6) {
+        if (gapPx > radiusPx * 0.65 && gapPx < radiusPx * 5) {
           const palette = BALL_COLORS[impact.ballKind];
-          const ghostAlpha = Math.min(0.42, (1 - age / 26) * 0.38 * Math.min(1, 0.45 + impact.intensity));
+          const trailAlpha = Math.min(0.16, (1 - age / 18) * 0.16 * impact.intensity);
 
-          // Soft motion-blur bridge between rail contact point and rebound ball position
           ctx.save();
           const blurGrad = ctx.createLinearGradient(
             tangentCenter.x,
@@ -1129,23 +1121,16 @@ function drawCushionImpacts(
             curCenter.y,
           );
           blurGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-          blurGrad.addColorStop(0.35, palette.base);
+          blurGrad.addColorStop(0.45, palette.base);
           blurGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
-          ctx.globalAlpha = ghostAlpha * 0.65;
+          ctx.globalAlpha = trailAlpha;
           ctx.strokeStyle = blurGrad;
-          ctx.lineWidth = radiusPx * 1.65;
+          ctx.lineWidth = radiusPx * 1.45;
           ctx.lineCap = "round";
           ctx.beginPath();
           ctx.moveTo(tangentCenter.x, tangentCenter.y);
           ctx.lineTo(curCenter.x, curCenter.y);
           ctx.stroke();
-
-          // Subtle ball contact imprint right against the cushion nose
-          ctx.globalAlpha = ghostAlpha;
-          ctx.beginPath();
-          ctx.arc(tangentCenter.x, tangentCenter.y, radiusPx * 0.96, 0, Math.PI * 2);
-          ctx.fillStyle = palette.base;
-          ctx.fill();
           ctx.restore();
         }
       }

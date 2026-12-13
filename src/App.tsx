@@ -40,7 +40,7 @@ const DEFAULT_POWER_RATIO = 0.5;
 const DEFAULT_AUDIO_VOLUME = 0.75;
 const MIN_STRIKE_POWER = 0.01;
 const MAX_FRAME_DT_SECONDS = 0.05;
-const CUSHION_IMPACT_DURATION_MS = 95;
+const CUSHION_IMPACT_DURATION_MS = 48;
 const FINE_TUNE_STEP_RAD = (0.02 * Math.PI) / 180;
 const SHIFT_PIXELS_PER_FINE_STEP = 3;
 const FAST_FORWARD_SCALE = 3;
@@ -484,9 +484,9 @@ export function App() {
           : { x: snapshot.table.width * 0.5, y: snapshot.table.height * 0.5 };
         stepCamera(cameraRef.current, targetZoom, focus.x, focus.y, dt);
 
-        // Collect cushion impact visuals directly from core physics impulse events
+        // Collect cushion impact visuals only on firm impacts so gentle rail touches look crisp & stiff
         for (const ev of snapshot.recentEvents) {
-          if (ev.kind === "cushion" && ev.impulse > 0.02) {
+          if (ev.kind === "cushion" && ev.impulse > 0.18) {
             const hitBall = snapshot.balls.find((b) => b.id === ev.ballId);
             if (hitBall) {
               cushionImpactsRef.current.push({
