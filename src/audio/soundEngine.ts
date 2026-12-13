@@ -1,3 +1,4 @@
+import { createSeededRng } from "../core/prng";
 import type { PhysicsEvent } from "../core/types";
 import { planSoundTriggers, type SoundTrigger } from "./soundPlanner";
 
@@ -34,6 +35,9 @@ interface SamplePlaySpec {
   readonly gain: number;
   readonly playbackRate: number;
   readonly lowpassHz: number;
+  readonly offsetSeconds?: number;
+  readonly attackSeconds?: number;
+  readonly reverbSend?: number;
 }
 
 function resolveAssetUrl(relativePath: string): string {
@@ -47,10 +51,37 @@ function resolveAssetUrl(relativePath: string): string {
   return `${normalizedBase}${relativePath}`;
 }
 
+/**
+ * Creates a short, warm, carpeted snooker-room impulse response (220ms) so dry
+ * close-mic shots sit in a natural acoustic space instead of stopping dead.
+ */
+function createSnookerRoomIR(ctx: AudioContext): AudioBuffer {
+  const durationSec = 0.22;
+  const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  const rng = createSeededRng(0x5a73c911);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      // Exponential room decay with progressive air/carpet damping
+      const env = Math.exp(-t * 5.6) * (1 - t);
+      const white = rng() * 2 - 1;
+      const dampAlpha = 0.24 * (1 - t * 0.65);
+      lp += dampAlpha * (white - lp);
+      data[i] = lp * env;
+    }
+  }
+  return buffer;
+}
+
 export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngine {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
   let compressor: DynamicsCompressorNode | null = null;
+  let roomConvolver: ConvolverNode | null = null;
   let contextGeneration = 0;
 
   const rawBuffers = new Map<SampleKey, ArrayBuffer>();
@@ -143,6 +174,10 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
       masterGain = ctx.createGain();
       masterGain.gain.setValueAtTime(muted ? 0 : volume, ctx.currentTime);
 
+      roomConvolver = ctx.createConvolver();
+      roomConvolver.buffer = createSnookerRoomIR(ctx);
+      roomConvolver.connect(compressor);
+
       compressor.connect(masterGain);
       masterGain.connect(ctx.destination);
       decodeLoadedSamples(ctx, contextGeneration);
@@ -166,12 +201,31 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
     filter.frequency.setValueAtTime(spec.lowpassHz, spec.startTime);
 
     const gainNode = audioCtx.createGain();
-    gainNode.gain.setValueAtTime(Math.max(0.001, spec.gain), spec.startTime);
+    const targetGain = Math.max(0.001, spec.gain);
+    if (spec.attackSeconds && spec.attackSeconds > 0) {
+      gainNode.gain.setValueAtTime(0.0005, spec.startTime);
+      gainNode.gain.linearRampToValueAtTime(targetGain, spec.startTime + spec.attackSeconds);
+    } else {
+      gainNode.gain.setValueAtTime(targetGain, spec.startTime);
+    }
 
     source.connect(filter);
     filter.connect(gainNode);
     gainNode.connect(dest);
-    source.start(spec.startTime);
+
+    const reverbAmount = spec.reverbSend ?? 0.12;
+    if (roomConvolver && reverbAmount > 0.005) {
+      const wetGain = audioCtx.createGain();
+      wetGain.gain.setValueAtTime(reverbAmount, spec.startTime);
+      gainNode.connect(wetGain);
+      wetGain.connect(roomConvolver);
+    }
+
+    const safeOffset = Math.min(
+      Math.max(0, spec.offsetSeconds ?? 0),
+      Math.max(0, buffer.duration - 0.02),
+    );
+    source.start(spec.startTime, safeOffset);
   };
 
   const dispatchTrigger = (audioCtx: AudioContext, dest: AudioNode, trigger: SoundTrigger) => {
@@ -182,13 +236,14 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
       playSample(audioCtx, dest, {
         key: useHard ? "cueHard" : "cueSoft",
         startTime,
-        gain: trigger.gain * 0.95,
+        gain: trigger.gain * 0.92,
         playbackRate: useHard
-          ? 0.95 + trigger.brightness * 0.1
-          : 0.94 + trigger.brightness * 0.14,
+          ? 0.94 + trigger.brightness * 0.08
+          : 0.92 + trigger.brightness * 0.12,
         lowpassHz: useHard
-          ? 5200 + trigger.brightness * 11000
-          : 3000 + trigger.brightness * 8000,
+          ? 4800 + trigger.brightness * 10500
+          : 2800 + trigger.brightness * 7500,
+        reverbSend: 0.22,
       });
     } else if (trigger.kind === "ball_ball") {
       const b = trigger.brightness;
@@ -206,28 +261,89 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
         gain: trigger.gain,
         playbackRate: trigger.pitchRatio,
         lowpassHz,
+        reverbSend: 0.14,
       });
     } else if (trigger.kind === "cushion") {
       const isJaw = trigger.isJaw;
+      // Keep cushion thuds noticeably softer (-10 dB) than crisp phenolic ball-ball clacks
       playSample(audioCtx, dest, {
         key: "cushion",
         startTime,
-        gain: trigger.gain * (isJaw ? 0.92 : 1.0),
+        gain: trigger.gain * (isJaw ? 0.38 : 0.31),
         playbackRate: isJaw
-          ? 1.18 + trigger.brightness * 0.14
-          : 0.94 + trigger.brightness * 0.12,
+          ? 1.15 + trigger.brightness * 0.14
+          : 0.93 + trigger.brightness * 0.1,
         lowpassHz: isJaw
-          ? 1800 + trigger.brightness * 4200
-          : 950 + trigger.brightness * 2800,
+          ? 1100 + trigger.brightness * 2200
+          : 550 + trigger.brightness * 1250,
+        reverbSend: 0.1,
       });
     } else if (trigger.kind === "pot") {
-      playSample(audioCtx, dest, {
-        key: "pocket",
-        startTime,
-        gain: trigger.gain * 0.96,
-        playbackRate: 0.95 + trigger.speedRatio * 0.14,
-        lowpassHz: 14000,
-      });
+      const s = trigger.speedRatio;
+      if (s < 0.32) {
+        // Gentle roll-in pot: skip initial sharp back-wall crack, soft muffled leather-net drop
+        playSample(audioCtx, dest, {
+          key: "pocket",
+          startTime,
+          gain: trigger.gain * 0.85,
+          playbackRate: 0.8 + s * 0.28,
+          lowpassHz: 750 + s * 2200,
+          offsetSeconds: 0.015,
+          attackSeconds: 0.012,
+          reverbSend: 0.12,
+        });
+      } else if (s < 0.62) {
+        // Medium clean pot: natural balanced drop into leather pocket & cotton net
+        const t = (s - 0.32) / 0.3;
+        playSample(audioCtx, dest, {
+          key: "pocket",
+          startTime,
+          gain: trigger.gain * 0.92,
+          playbackRate: 0.94 + t * 0.1,
+          lowpassHz: 3200 + t * 8800,
+          reverbSend: 0.16,
+        });
+      } else {
+        // Power pot / smash: crisp leather back-wall slam + energetic fast pocket drop + rail rattle
+        const t = (s - 0.62) / 0.38;
+        // 1. Sharp back-of-pocket leather/brass slap right at entry
+        playSample(audioCtx, dest, {
+          key: "ballHard",
+          startTime,
+          gain: trigger.gain * (0.45 + t * 0.35),
+          playbackRate: 0.76 + t * 0.1,
+          lowpassHz: 2400 + t * 2000,
+          reverbSend: 0.18,
+        });
+        playSample(audioCtx, dest, {
+          key: "cushion",
+          startTime,
+          gain: trigger.gain * (0.42 + t * 0.25),
+          playbackRate: 1.38 + t * 0.16,
+          lowpassHz: 3600 + t * 3200,
+          reverbSend: 0.16,
+        });
+        // 2. Fast energetic pocket drop immediately following back-wall slam
+        playSample(audioCtx, dest, {
+          key: "pocket",
+          startTime: startTime + 0.01,
+          gain: trigger.gain * (0.95 + t * 0.12),
+          playbackRate: 1.06 + t * 0.18,
+          lowpassHz: 15000,
+          reverbSend: 0.22,
+        });
+        // 3. Subtle secondary pocket-rail settle rattle on heavy smashes
+        if (s >= 0.76) {
+          playSample(audioCtx, dest, {
+            key: "cushion",
+            startTime: startTime + 0.095,
+            gain: trigger.gain * (0.18 + t * 0.12),
+            playbackRate: 1.24 + t * 0.12,
+            lowpassHz: 2000,
+            reverbSend: 0.14,
+          });
+        }
+      }
     }
   };
 
@@ -271,6 +387,7 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
         ctx = null;
         masterGain = null;
         compressor = null;
+        roomConvolver = null;
       }
     },
   };

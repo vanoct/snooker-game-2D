@@ -78,8 +78,9 @@ export function planSoundTriggers(
         cushionHits.push(event);
       }
     } else if (event.kind === "pot") {
-      const speedRatio = clamp01(event.speed / 4.0);
-      const gain = clamp01(0.35 + speedRatio * 0.55);
+      // Balls decelerate across baize before dropping; 3.2 m/s at pocket entry is a full power slam
+      const speedRatio = clamp01(event.speed / 3.2);
+      const gain = clamp01(0.32 + speedRatio * 0.62);
       triggers.push({
         kind: "pot",
         gain,
