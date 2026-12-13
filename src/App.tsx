@@ -56,6 +56,8 @@ export function App() {
   );
 
   const lastShiftPointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
+  const hasFineTunedRef = useRef<boolean>(false);
+  const prevPhaseRef = useRef<SessionPhase>("AIMING");
   const loupeHeldRef = useRef<boolean>(false);
   const fastForwardHeldRef = useRef<boolean>(false);
 
@@ -107,6 +109,7 @@ export function App() {
       if (snap.phase !== "AIMING" || !cueActive) {
         return;
       }
+      hasFineTunedRef.current = true;
       updateAimAngle(aimRef.current.angleRad + deltaRad);
     },
     [updateAimAngle],
@@ -133,16 +136,7 @@ export function App() {
     const potted = snap.balls.filter((b) => b.potted && b.kind !== "cue").length;
     const cuePotted = snap.balls.some((b) => b.kind === "cue" && b.potted);
 
-    setPhase((prev) => {
-      if (prev === "SIMULATING" && snap.phase === "AIMING") {
-        // Refresh aim preview once balls finish settling
-        aimRef.current = {
-          ...aimRef.current,
-          preview: session.computeAimPreview(aimRef.current.angleRad),
-        };
-      }
-      return prev === snap.phase ? prev : snap.phase;
-    });
+    setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
     setShotCount((prev) => (prev === snap.shotCount ? prev : snap.shotCount));
     setPottedCount((prev) => (prev === potted ? prev : potted));
     setIsCuePotted((prev) => (prev === cuePotted ? prev : cuePotted));
@@ -173,9 +167,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const isEditableTarget = (target: EventTarget | null) => {
+    const isTextEditableTarget = (target: EventTarget | null) => {
       const el = target as HTMLElement | null;
-      return Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"));
+      if (!el) return false;
+      if (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) {
+        return true;
+      }
+      if (el.tagName === "INPUT") {
+        const inputType = (el as HTMLInputElement).type;
+        return inputType !== "range" && inputType !== "button" && inputType !== "checkbox" && inputType !== "radio";
+      }
+      return false;
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -184,7 +186,7 @@ export function App() {
         return;
       }
 
-      if (isEditableTarget(event.target)) {
+      if (isTextEditableTarget(event.target)) {
         return;
       }
 
@@ -218,9 +220,9 @@ export function App() {
       }
 
       if (lower === "g" && !event.repeat) {
-        const order: GuidelineLevel[] = ["practice", "standard", "hardcore"];
-        const idx = order.indexOf(aimRef.current.guidelineLevel);
-        handleGuidelineChange(order[(idx + 1) % order.length]);
+        const idx = GUIDELINE_OPTIONS.findIndex((o) => o.value === aimRef.current.guidelineLevel);
+        const next = GUIDELINE_OPTIONS[(idx + 1) % GUIDELINE_OPTIONS.length];
+        handleGuidelineChange(next.value);
       }
     };
 
@@ -256,6 +258,24 @@ export function App() {
     };
   }, [handleGuidelineChange, nudgeAimAngle, unlockAim]);
 
+  // Attach non-passive wheel listener on canvas so preventDefault works cleanly across all browsers
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return;
+    }
+    const handleNativeWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (event.deltaY === 0) {
+        return;
+      }
+      const direction = event.deltaY > 0 ? 1 : -1;
+      nudgeAimAngle(direction * FINE_TUNE_STEP_RAD);
+    };
+    canvas.addEventListener("wheel", handleNativeWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleNativeWheel);
+  }, [nudgeAimAngle]);
+
   useEffect(() => {
     rebuildCanvasSize();
     const observer = new ResizeObserver(rebuildCanvasSize);
@@ -279,6 +299,18 @@ export function App() {
       if (session && canvas && vp && staticTable) {
         const activeScale = fastForwardHeldRef.current ? FAST_FORWARD_SCALE : 1;
         const snapshot = session.step(dt, activeScale);
+
+        // Synchronously refresh aim preview on the exact transition frame back to AIMING
+        // so the canvas never flashes a 1-frame stale guideline from the previous shot
+        if (prevPhaseRef.current === "SIMULATING" && snapshot.phase === "AIMING") {
+          hasFineTunedRef.current = false;
+          aimRef.current = {
+            ...aimRef.current,
+            preview: session.computeAimPreview(aimRef.current.angleRad),
+          };
+        }
+        prevPhaseRef.current = snapshot.phase;
+
         syncUiFromSnapshot(session);
 
         // Smooth camera zoom loupe focused on target impact zone while Z is held during AIMING
@@ -392,12 +424,12 @@ export function App() {
       if (prev) {
         const dx = pointer.x - prev.x;
         const dy = pointer.y - prev.y;
-        // Project cursor drag onto perpendicular direction of current aim for natural fine rotation
         const perpX = -Math.sin(aimRef.current.angleRad);
         const perpY = Math.cos(aimRef.current.angleRad);
         const signedPx = dx * perpX + dy * perpY;
         const deltaRad = (signedPx / SHIFT_PIXELS_PER_FINE_STEP) * FINE_TUNE_STEP_RAD;
         if (Math.abs(deltaRad) > 1e-7) {
+          hasFineTunedRef.current = true;
           updateAimAngle(aimRef.current.angleRad + deltaRad);
         }
       }
@@ -411,17 +443,9 @@ export function App() {
 
     const angle = computeAimAngleFromPointer(pointer, vp, session);
     if (angle !== null) {
+      hasFineTunedRef.current = false;
       updateAimAngle(angle);
     }
-  };
-
-  const handleWheel = (event: React.WheelEvent<HTMLCanvasElement>) => {
-    event.preventDefault();
-    if (event.deltaY === 0) {
-      return;
-    }
-    const direction = event.deltaY > 0 ? 1 : -1;
-    nudgeAimAngle(direction * FINE_TUNE_STEP_RAD);
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -449,17 +473,18 @@ export function App() {
     }
 
     // Step 1: Left-click while unlocked -> lock current aim direction
+    // Preserve exact angle if user just fine-tuned (wheel / arrows / Shift) or is zoomed in via Z loupe
     if (!aimRef.current.isLocked) {
-      const lockedAngle = event.shiftKey
+      const preserveCurrent =
+        event.shiftKey || hasFineTunedRef.current || loupeHeldRef.current;
+      const lockedAngle = preserveCurrent
         ? aimRef.current.angleRad
         : (computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad);
+      updateAimAngle(lockedAngle);
       aimRef.current = {
         ...aimRef.current,
-        angleRad: lockedAngle,
-        preview: session.computeAimPreview(lockedAngle),
         isLocked: true,
       };
-      setAimAngleDegText(formatDegrees(lockedAngle));
       setIsAngleLocked(true);
       return;
     }
@@ -501,16 +526,16 @@ export function App() {
     }
     setIsAngleLocked(false);
     setTipOffset({ x: 0, y: 0 });
+    hasFineTunedRef.current = false;
+    prevPhaseRef.current = "AIMING";
     cushionImpactsRef.current = [];
     session.resetRack();
     aimRef.current = {
       ...aimRef.current,
-      angleRad: 0,
       power: powerRatio,
       isLocked: false,
-      preview: session.computeAimPreview(0),
     };
-    setAimAngleDegText(formatDegrees(0));
+    updateAimAngle(0);
     syncUiFromSnapshot(session);
   };
 
@@ -584,7 +609,6 @@ export function App() {
           className={`snooker-canvas ${isAngleLocked ? "is-locked" : ""}`}
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
-          onWheel={handleWheel}
           onContextMenu={(event) => event.preventDefault()}
         />
 
@@ -625,6 +649,7 @@ export function App() {
                 step={1}
                 value={Math.round(powerRatio * 100)}
                 onChange={handlePowerChange}
+                onPointerUp={(event) => event.currentTarget.blur()}
                 disabled={phase === "SIMULATING" || isCuePotted}
               />
               <span className="power-value">{Math.round(powerRatio * 100)}%</span>

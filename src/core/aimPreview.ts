@@ -78,12 +78,15 @@ export function computeAimPreview(
       bestDist = dist;
       const ghostX = cue.x + dirX * dist;
       const ghostY = cue.y + dirY * dist;
+      const vn = dirX * seg.nx + dirY * seg.ny;
       bestHit = {
         kind: "cushion",
         contactX: ghostX - seg.nx * r,
         contactY: ghostY - seg.ny * r,
         nx: seg.nx,
         ny: seg.ny,
+        reflectDirX: dirX - 2 * vn * seg.nx,
+        reflectDirY: dirY - 2 * vn * seg.ny,
         isJaw: false,
       };
     }
@@ -108,12 +111,15 @@ export function computeAimPreview(
       const len = Math.hypot(dx, dy);
       const nx = len > 1e-9 ? dx / len : 1;
       const ny = len > 1e-9 ? dy / len : 0;
+      const vn = dirX * nx + dirY * ny;
       bestHit = {
         kind: "cushion",
         contactX: jaw.x + nx * jaw.radius,
         contactY: jaw.y + ny * jaw.radius,
         nx,
         ny,
+        reflectDirX: dirX - 2 * vn * nx,
+        reflectDirY: dirY - 2 * vn * ny,
         isJaw: true,
       };
     }

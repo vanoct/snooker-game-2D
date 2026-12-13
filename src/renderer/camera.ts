@@ -1,5 +1,5 @@
 import type { AimPreview, BallSnapshot, TableDimensions } from "../core/types";
-import { type TableViewport, worldToCanvas } from "./tableLayout";
+import { canvasToWorld, type TableViewport, worldToCanvas } from "./tableLayout";
 
 export interface CameraState {
   zoom: number;
@@ -9,6 +9,7 @@ export interface CameraState {
 
 export const LOUPE_TARGET_ZOOM = 2.8;
 const ZOOM_SMOOTH_RATE = 16;
+const MIN_ACTIVE_ZOOM = 1.001;
 
 export function createDefaultCamera(table: TableDimensions): CameraState {
   return {
@@ -66,21 +67,36 @@ export function stepCamera(
   }
 }
 
+function getCameraPivot(
+  vp: TableViewport,
+  camera: Readonly<CameraState>,
+): {
+  readonly focusX: number;
+  readonly focusY: number;
+  readonly centerX: number;
+  readonly centerY: number;
+} {
+  const focus = worldToCanvas(camera.focusX, camera.focusY, vp);
+  return {
+    focusX: focus.x,
+    focusY: focus.y,
+    centerX: vp.canvasWidth * 0.5,
+    centerY: vp.canvasHeight * 0.5,
+  };
+}
+
 export function applyCameraTransform(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
   camera: Readonly<CameraState>,
 ): void {
-  if (camera.zoom <= 1.001) {
+  if (camera.zoom <= MIN_ACTIVE_ZOOM) {
     return;
   }
-  const focusCanvas = worldToCanvas(camera.focusX, camera.focusY, vp);
-  const centerX = vp.canvasWidth * 0.5;
-  const centerY = vp.canvasHeight * 0.5;
-
-  ctx.translate(centerX, centerY);
+  const pivot = getCameraPivot(vp, camera);
+  ctx.translate(pivot.centerX, pivot.centerY);
   ctx.scale(camera.zoom, camera.zoom);
-  ctx.translate(-focusCanvas.x, -focusCanvas.y);
+  ctx.translate(-pivot.focusX, -pivot.focusY);
 }
 
 export function screenToWorldWithCamera(
@@ -89,19 +105,11 @@ export function screenToWorldWithCamera(
   vp: TableViewport,
   camera: Readonly<CameraState>,
 ): { readonly x: number; readonly y: number } {
-  let canvasX = px;
-  let canvasY = py;
-
-  if (camera.zoom > 1.001) {
-    const focusCanvas = worldToCanvas(camera.focusX, camera.focusY, vp);
-    const centerX = vp.canvasWidth * 0.5;
-    const centerY = vp.canvasHeight * 0.5;
-    canvasX = (px - centerX) / camera.zoom + focusCanvas.x;
-    canvasY = (py - centerY) / camera.zoom + focusCanvas.y;
+  if (camera.zoom <= MIN_ACTIVE_ZOOM) {
+    return canvasToWorld(px, py, vp);
   }
-
-  return {
-    x: (canvasX - vp.playLeft) / vp.scale,
-    y: (canvasY - vp.playTop) / vp.scale,
-  };
+  const pivot = getCameraPivot(vp, camera);
+  const canvasX = (px - pivot.centerX) / camera.zoom + pivot.focusX;
+  const canvasY = (py - pivot.centerY) / camera.zoom + pivot.focusY;
+  return canvasToWorld(canvasX, canvasY, vp);
 }

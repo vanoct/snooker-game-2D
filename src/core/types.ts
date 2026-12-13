@@ -162,6 +162,8 @@ export type AimHit =
       readonly contactY: number;
       readonly nx: number;
       readonly ny: number;
+      readonly reflectDirX: number;
+      readonly reflectDirY: number;
       readonly isJaw: boolean;
     }
   | {

@@ -42,8 +42,13 @@ export function CueTipControl({
         return;
       }
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
-        return;
+      if (target) {
+        if (target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable) {
+          return;
+        }
+        if (target.tagName === "INPUT" && (target as HTMLInputElement).type !== "range") {
+          return;
+        }
       }
 
       const key = event.key.toLowerCase();

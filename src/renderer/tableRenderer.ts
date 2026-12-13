@@ -837,13 +837,10 @@ function drawGuidelines(
         ctx.stroke();
       }
     } else if (preview.hit.kind === "cushion") {
-      // Geometric cushion reflection guide
-      const vn = dirX * preview.hit.nx + dirY * preview.hit.ny;
-      const refX = dirX - 2 * vn * preview.hit.nx;
-      const refY = dirY - 2 * vn * preview.hit.ny;
+      // Geometric cushion reflection guide precomputed by core aim preview
       const refEnd = worldToCanvas(
-        preview.ghostX + refX * CUSHION_REFLECT_LINE_METERS,
-        preview.ghostY + refY * CUSHION_REFLECT_LINE_METERS,
+        preview.ghostX + preview.hit.reflectDirX * CUSHION_REFLECT_LINE_METERS,
+        preview.ghostY + preview.hit.reflectDirY * CUSHION_REFLECT_LINE_METERS,
         vp,
       );
       ctx.strokeStyle = "rgba(148, 163, 184, 0.72)";
