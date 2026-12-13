@@ -12,15 +12,18 @@ export interface AimVisualState {
   readonly isLocked: boolean;
 }
 
-const BALL_COLORS: Record<BallKind, { readonly base: string; readonly shade: string }> = {
-  cue: { base: "#f8f4e8", shade: "#cfc6ae" },
-  red: { base: "#c81e2b", shade: "#6e0c14" },
-  yellow: { base: "#f0c419", shade: "#997000" },
-  green: { base: "#138a4b", shade: "#084725" },
-  brown: { base: "#8b4720", shade: "#47210c" },
-  blue: { base: "#1d5fd1", shade: "#0d2f73" },
-  pink: { base: "#ec6ea3", shade: "#992c5d" },
-  black: { base: "#23252a", shade: "#07080a" },
+const BALL_COLORS: Record<
+  BallKind,
+  { readonly highlight: string; readonly base: string; readonly shade: string; readonly rim: string }
+> = {
+  cue: { highlight: "#ffffff", base: "#f4efe2", shade: "#b8ae96", rim: "#867f6d" },
+  red: { highlight: "#ee3b49", base: "#c01826", shade: "#5e0810", rim: "#350408" },
+  yellow: { highlight: "#ffe052", base: "#eab810", shade: "#8c6200", rim: "#523800" },
+  green: { highlight: "#22b365", base: "#107c43", shade: "#063b1e", rim: "#032211" },
+  brown: { highlight: "#b36234", base: "#7e3d1a", shade: "#3c1908", rim: "#220d03" },
+  blue: { highlight: "#4486f5", base: "#1956c2", shade: "#0a2762", rim: "#051436" },
+  pink: { highlight: "#f995bf", base: "#e55e96", shade: "#84224c", rim: "#4d112b" },
+  black: { highlight: "#4b5059", base: "#1d1f24", shade: "#08090c", rim: "#020203" },
 };
 
 const PRO_CUP_DOT_POLES: readonly (readonly [number, number, number])[] = [
@@ -578,41 +581,109 @@ function drawBall(
   const pos = worldToCanvas(ball.x, ball.y, vp);
   const palette = BALL_COLORS[ball.kind];
 
-  // Soft cloth contact shadow
+  // Overhead canopy light sits centered above the table; cast shadow drifts softly outward from center
+  const tableCenterX = vp.playLeft + vp.playWidth * 0.5;
+  const tableCenterY = vp.playTop + vp.playHeight * 0.5;
+  const relX = (pos.x - tableCenterX) / (vp.playWidth * 0.5);
+  const relY = (pos.y - tableCenterY) / (vp.playHeight * 0.5);
+  const castX = pos.x + relX * radiusPx * 0.16;
+  const castY = pos.y + relY * radiusPx * 0.16 + radiusPx * 0.06;
+
+  // 1. Soft feathered directional cast shadow (no hard edge -> never looks detached/floating)
+  const castRadius = radiusPx * 1.32;
+  const castGrad = ctx.createRadialGradient(castX, castY, radiusPx * 0.35, castX, castY, castRadius);
+  castGrad.addColorStop(0, "rgba(0, 0, 0, 0.34)");
+  castGrad.addColorStop(0.58, "rgba(0, 0, 0, 0.18)");
+  castGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.beginPath();
-  ctx.arc(pos.x + radiusPx * 0.22, pos.y + radiusPx * 0.28, radiusPx * 1.03, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(0, 0, 0, 0.34)";
+  ctx.arc(castX, castY, castRadius, 0, Math.PI * 2);
+  ctx.fillStyle = castGrad;
   ctx.fill();
 
-  // Sphere gradient body
-  const bodyGrad = ctx.createRadialGradient(
-    pos.x - radiusPx * 0.32,
-    pos.y - radiusPx * 0.32,
-    radiusPx * 0.08,
+  // 2. Zero-offset tight contact occlusion shadow directly beneath the ball (grounds ball to cloth)
+  const contactRadius = radiusPx * 1.12;
+  const contactGrad = ctx.createRadialGradient(
     pos.x,
     pos.y,
-    radiusPx,
+    radiusPx * 0.65,
+    pos.x,
+    pos.y,
+    contactRadius,
   );
-  bodyGrad.addColorStop(0, palette.base);
-  bodyGrad.addColorStop(0.75, palette.base);
-  bodyGrad.addColorStop(1, palette.shade);
+  contactGrad.addColorStop(0, "rgba(0, 0, 0, 0.62)");
+  contactGrad.addColorStop(0.55, "rgba(0, 0, 0, 0.34)");
+  contactGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.beginPath();
+  ctx.arc(pos.x, pos.y, contactRadius, 0, Math.PI * 2);
+  ctx.fillStyle = contactGrad;
+  ctx.fill();
+
+  // 3. 3D sphere shading with smooth limb darkening toward the contact rim
+  const lightX = pos.x - relX * radiusPx * 0.12 - radiusPx * 0.18;
+  const lightY = pos.y - relY * radiusPx * 0.12 - radiusPx * 0.22;
+  const bodyGrad = ctx.createRadialGradient(lightX, lightY, radiusPx * 0.06, pos.x, pos.y, radiusPx);
+  bodyGrad.addColorStop(0, palette.highlight);
+  bodyGrad.addColorStop(0.32, palette.base);
+  bodyGrad.addColorStop(0.76, palette.shade);
+  bodyGrad.addColorStop(1, palette.rim);
 
   ctx.beginPath();
   ctx.arc(pos.x, pos.y, radiusPx, 0, Math.PI * 2);
   ctx.fillStyle = bodyGrad;
   ctx.fill();
 
+  // Subtle green baize bounce light near the lower perimeter
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(pos.x, pos.y, radiusPx, 0, Math.PI * 2);
+  ctx.clip();
+  const bounceGrad = ctx.createRadialGradient(
+    pos.x,
+    pos.y + radiusPx * 0.65,
+    radiusPx * 0.1,
+    pos.x,
+    pos.y + radiusPx * 0.5,
+    radiusPx * 0.85,
+  );
+  bounceGrad.addColorStop(0, "rgba(26, 132, 76, 0.16)");
+  bounceGrad.addColorStop(1, "rgba(26, 132, 76, 0)");
+  ctx.fillStyle = bounceGrad;
+  ctx.fillRect(pos.x - radiusPx, pos.y - radiusPx, radiusPx * 2, radiusPx * 2);
+  ctx.restore();
+
   // Optional 6-red-dot Aramith Pro Cup training cue ball driven by 3D quaternion attitude
   if (ball.kind === "cue" && cueBallStyle === "pro-cup") {
     drawProCupCueDots(ctx, ball, pos.x, pos.y, radiusPx);
   }
 
-  // Crisp overhead resin specular highlight
+  // 4. Dual-layer phenolic resin overhead lamp highlight (soft canopy reflection + crisp glint)
+  const softGlow = ctx.createRadialGradient(
+    lightX,
+    lightY,
+    0,
+    lightX,
+    lightY,
+    radiusPx * 0.42,
+  );
+  softGlow.addColorStop(0, ball.kind === "black" ? "rgba(255, 255, 255, 0.34)" : "rgba(255, 255, 255, 0.42)");
+  softGlow.addColorStop(0.45, "rgba(255, 255, 255, 0.12)");
+  softGlow.addColorStop(1, "rgba(255, 255, 255, 0)");
   ctx.beginPath();
-  ctx.arc(pos.x - radiusPx * 0.3, pos.y - radiusPx * 0.32, radiusPx * 0.26, 0, Math.PI * 2);
-  ctx.fillStyle =
-    ball.kind === "black" ? "rgba(255, 255, 255, 0.35)" : "rgba(255, 255, 255, 0.42)";
+  ctx.arc(lightX, lightY, radiusPx * 0.42, 0, Math.PI * 2);
+  ctx.fillStyle = softGlow;
   ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(lightX - radiusPx * 0.04, lightY - radiusPx * 0.04, radiusPx * 0.12, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.68)";
+  ctx.fill();
+
+  // Thin crisp dark contact rim to seat the sphere firmly on the cloth
+  ctx.beginPath();
+  ctx.arc(pos.x, pos.y, radiusPx - 0.3, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.28)";
+  ctx.lineWidth = 0.75;
+  ctx.stroke();
 }
 
 function drawCueAndAim(
