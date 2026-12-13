@@ -583,10 +583,22 @@ function resolveCollision(
 
   const tx = -ny;
   const ty = nx;
+  // Horizontal surface slip (B relative to A along t) and vertical rolling slip (B relative to A along +z)
   const relVt = (b.vx - a.vx) * tx + (b.vy - a.vy) * ty - r * (a.omegaZ + b.omegaZ);
-  const jtStick = -relVt / 7;
-  const maxJt = physics.ballBallFriction * jn;
-  const jt = Math.max(-maxJt, Math.min(maxJt, jtStick));
+  const relVz = -r * ((a.omegaX + b.omegaX) * ny - (a.omegaY + b.omegaY) * nx);
+  const slipSpeed = Math.hypot(relVt, relVz);
+
+  let jt = 0;
+  if (slipSpeed > EPSILON) {
+    // Clean phenolic ball friction decreases at higher sliding speeds, and 3D Coulomb friction
+    // splits available tangential grip between horizontal cut/side slip and vertical topspin/backspin slip.
+    const effectiveMu =
+      physics.ballBallFriction / (1 + physics.ballBallSpeedFrictionDecay * slipSpeed);
+    const horizontalShare = Math.abs(relVt) / slipSpeed;
+    const maxJt = effectiveMu * jn * horizontalShare;
+    const jtStick = -relVt / 7;
+    jt = Math.max(-maxJt, Math.min(maxJt, jtStick));
+  }
 
   a.vx -= jt * tx;
   a.vy -= jt * ty;

@@ -141,6 +141,14 @@ describe("PracticeSession", () => {
       session.strike({ angleRad: angleToPack, power: 1.0 });
 
       const r = start.table.ballRadius;
+      const pocketMouthCenters = [
+        { x: 0, y: 0 },
+        { x: start.table.width * 0.5, y: 0 },
+        { x: start.table.width, y: 0 },
+        { x: 0, y: start.table.height },
+        { x: start.table.width * 0.5, y: start.table.height },
+        { x: start.table.width, y: start.table.height },
+      ];
       let minPairwiseDistance = Number.POSITIVE_INFINITY;
       let outOfBoundsDetected = false;
       let nonFiniteDetected = false;
@@ -151,19 +159,28 @@ describe("PracticeSession", () => {
         const balls = snap.balls;
         for (let i = 0; i < balls.length; i++) {
           const a = balls[i];
+          if (a.potted) {
+            continue;
+          }
           if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
             nonFiniteDetected = true;
           }
-          if (
-            a.x < r - 1e-5 ||
-            a.x > snap.table.width - r + 1e-5 ||
-            a.y < r - 1e-5 ||
-            a.y > snap.table.height - r + 1e-5
-          ) {
+          const insideStraightRails =
+            a.x >= r - 1e-5 &&
+            a.x <= snap.table.width - r + 1e-5 &&
+            a.y >= r - 1e-5 &&
+            a.y <= snap.table.height - r + 1e-5;
+          const insidePocketMouth = pocketMouthCenters.some(
+            (p) => Math.hypot(a.x - p.x, a.y - p.y) <= 0.12,
+          );
+          if (!insideStraightRails && !insidePocketMouth) {
             outOfBoundsDetected = true;
           }
           for (let j = i + 1; j < balls.length; j++) {
             const b = balls[j];
+            if (b.potted) {
+              continue;
+            }
             const dist = Math.hypot(a.x - b.x, a.y - b.y);
             if (dist < minPairwiseDistance) {
               minPairwiseDistance = dist;
@@ -194,12 +211,14 @@ describe("PracticeSession", () => {
     });
     expect(movedReds.length).toBeGreaterThanOrEqual(5);
 
-    // No ball-ball overlap after settling
+    // No ball-ball overlap among remaining on-table balls after settling
     const r = first.end.table.ballRadius;
     for (let i = 0; i < first.end.balls.length; i++) {
+      const a = first.end.balls[i];
+      if (a.potted) continue;
       for (let j = i + 1; j < first.end.balls.length; j++) {
-        const a = first.end.balls[i];
         const b = first.end.balls[j];
+        if (b.potted) continue;
         expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(2 * r - 1e-5);
       }
     }

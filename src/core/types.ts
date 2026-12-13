@@ -68,6 +68,7 @@ export interface PhysicsConfig {
   readonly spinFriction: number;
   readonly ballBallRestitution: number;
   readonly ballBallFriction: number;
+  readonly ballBallSpeedFrictionDecay: number;
   readonly cushionRestitution: number;
   readonly minCushionRestitution: number;
   readonly cushionSpeedLoss: number;

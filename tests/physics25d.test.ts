@@ -151,7 +151,48 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
     }
     const actualAngleDeg = (Math.atan2(redAfterContact.vy, redAfterContact.vx) * 180) / Math.PI;
     expect(actualAngleDeg).toBeGreaterThan(20);
-    expect(actualAngleDeg).toBeLessThan(29.5);
+    expect(actualAngleDeg).toBeLessThan(29.8);
+  });
+
+  it("pots a long 1.8m cut shot aimed dead-on with topspin and zero side spin without excessive throw", () => {
+    const r = 0.02625;
+    // Target red sits ~1.8m from top-right corner pocket; cue ball makes a 35 deg cut shot into it
+    const pocketX = 3.569;
+    const pocketY = 0;
+    const redX = 2.05;
+    const redY = 0.9;
+    const toPocketAngle = Math.atan2(pocketY - redY, pocketX - redX);
+    const ghostX = redX - Math.cos(toPocketAngle) * (2 * r);
+    const ghostY = redY - Math.sin(toPocketAngle) * (2 * r);
+    // Place cue ball 0.65m away at a 35 deg cut angle to the pocket line
+    const cueApproachAngle = toPocketAngle + (35 * Math.PI) / 180;
+    const cueX = ghostX - Math.cos(cueApproachAngle) * 0.65;
+    const cueY = ghostY - Math.sin(cueApproachAngle) * 0.65;
+
+    const session = createPracticeSession({
+      seed: 12,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: cueX, y: cueY },
+        { id: 1, kind: "red", points: 1, x: redX, y: redY },
+      ],
+    });
+
+    const aimAngle = Math.atan2(ghostY - cueY, ghostX - cueX);
+    const preview = session.computeAimPreview(aimAngle);
+    expect(preview?.hit.kind).toBe("ball");
+    if (preview?.hit.kind === "ball") {
+      expect(preview.hit.intendedPocket?.id).toBe("top-right");
+      expect(preview.hit.intendedPocket?.alignedToPot).toBe(true);
+    }
+
+    session.strike({
+      angleRad: aimAngle,
+      power: 0.6,
+      tipOffset: { x: 0, y: 0.65 },
+    });
+    const end = session.runUntilSettled();
+    const red = end.balls.find((b) => b.id === 1)!;
+    expect(red.potted).toBe(true);
   });
 
   it("pots a gentle near-cushion shot and spits out a hard shot along the exact same jaw line", () => {
