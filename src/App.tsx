@@ -36,7 +36,7 @@ import {
 } from "./renderer/tableRenderer";
 
 const INITIAL_RACK_SEED = 20260101;
-const DEFAULT_POWER_RATIO = 0.45;
+const DEFAULT_POWER_RATIO = 0.5;
 const DEFAULT_AUDIO_VOLUME = 0.75;
 const MIN_STRIKE_POWER = 0.01;
 const MAX_FRAME_DT_SECONDS = 0.05;
@@ -437,7 +437,18 @@ export function App() {
         const activeScale = fastForwardHeldRef.current ? FAST_FORWARD_SCALE : 1;
         const snapshot = session.step(dt, activeScale);
 
-        // Synchronously refresh aim preview or D-Zone placement preview on exact transition frame
+        // Synchronously refresh aim preview or D-Zone placement preview on exact transition frame,
+        // and auto-center cue tip offset & shot power for the next shot once balls settle
+        if (prevPhaseRef.current === "SIMULATING" && snapshot.phase !== "SIMULATING") {
+          tipOffsetRef.current = { x: 0, y: 0 };
+          setTipOffset({ x: 0, y: 0 });
+          aimRef.current = {
+            ...aimRef.current,
+            power: DEFAULT_POWER_RATIO,
+          };
+          setPowerRatio(DEFAULT_POWER_RATIO);
+        }
+
         if (prevPhaseRef.current === "SIMULATING" && snapshot.phase === "AIMING") {
           hasFineTunedRef.current = false;
           aimRef.current = {
@@ -764,7 +775,9 @@ export function App() {
       return;
     }
     setIsAngleLocked(false);
+    tipOffsetRef.current = { x: 0, y: 0 };
     setTipOffset({ x: 0, y: 0 });
+    setPowerRatio(DEFAULT_POWER_RATIO);
     hasFineTunedRef.current = false;
     cushionImpactsRef.current = [];
     const nextSnap = session.resetRack();
@@ -776,7 +789,7 @@ export function App() {
       setIsPlacementValid(defPreview.isValid);
       aimRef.current = {
         ...aimRef.current,
-        power: powerRatio,
+        power: DEFAULT_POWER_RATIO,
         isLocked: false,
         preview: null,
       };
@@ -784,7 +797,7 @@ export function App() {
       placementPreviewRef.current = null;
       aimRef.current = {
         ...aimRef.current,
-        power: powerRatio,
+        power: DEFAULT_POWER_RATIO,
         isLocked: false,
       };
       updateAimAngle(0);
