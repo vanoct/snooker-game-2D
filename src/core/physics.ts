@@ -589,6 +589,7 @@ function resolveCollision(
   const slipSpeed = Math.hypot(relVt, relVz);
 
   let jt = 0;
+  let jz = 0;
   if (slipSpeed > EPSILON) {
     // Clean phenolic ball friction decreases at higher sliding speeds, and 3D Coulomb friction
     // splits available tangential grip between horizontal cut/side slip and vertical topspin/backspin slip.
@@ -598,6 +599,12 @@ function resolveCollision(
     const maxJt = effectiveMu * jn * horizontalShare;
     const jtStick = -relVt / 7;
     jt = Math.max(-maxJt, Math.min(maxJt, jtStick));
+
+    // Vertical tangential impulse transfers/scrubs rolling spin along the contact normal
+    const verticalShare = Math.abs(relVz) / slipSpeed;
+    const maxJz = effectiveMu * jn * verticalShare;
+    const jzStick = -relVz / 5;
+    jz = Math.max(-maxJz, Math.min(maxJz, jzStick));
   }
 
   a.vx -= jt * tx;
@@ -608,6 +615,15 @@ function resolveCollision(
   const deltaSpin = (2.5 * jt) / r;
   a.omegaZ -= deltaSpin;
   b.omegaZ -= deltaSpin;
+
+  if (jz !== 0) {
+    const deltaRollX = -(2.5 * ny * jz) / r;
+    const deltaRollY = (2.5 * nx * jz) / r;
+    a.omegaX += deltaRollX;
+    a.omegaY += deltaRollY;
+    b.omegaX += deltaRollX;
+    b.omegaY += deltaRollY;
+  }
 
   events.push({
     kind: "ball_ball",

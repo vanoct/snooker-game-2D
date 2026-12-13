@@ -318,4 +318,45 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
     expect(headingDriftRad).toBeLessThan(0.15);
     expect(speedLater).toBeGreaterThan(speedAtRebound * 0.7);
   });
+
+  it("keeps a full-power center-ball straight hit at 0.70m tight near impact instead of excessive forward roll", () => {
+    const cueStartX = 1.0;
+    const objStartX = 1.7; // 0.70m separation, matching user's short-medium straight shot
+    const session = createPracticeSession({
+      seed: 11,
+      initialBalls: [
+        { id: 0, kind: "cue" as const, points: 0, x: cueStartX, y: 0.889 },
+        { id: 1, kind: "red" as const, points: 1, x: objStartX, y: 0.889 },
+      ],
+    });
+
+    session.strike({ angleRad: 0, power: 1.0, tipOffset: { x: 0, y: 0 } });
+    // Advance until cue ball settles after the first impact (stop before object ball rebounds off far rail)
+    let ballHits = 0;
+    let settledCueX = cueStartX;
+    for (let i = 0; i < 400; i++) {
+      const snap = session.step(1 / 120);
+      ballHits += snap.recentEvents.filter((e) => e.kind === "ball_ball").length;
+      if (ballHits >= 2) {
+        break;
+      }
+      settledCueX = snap.balls[0].x;
+      if (
+        ballHits === 1 &&
+        Math.hypot(snap.balls[0].vx, snap.balls[0].vy) < 0.01 &&
+        Math.hypot(snap.balls[0].omegaX, snap.balls[0].omegaY) < 0.2
+      ) {
+        break;
+      }
+    }
+
+    const impactCueX = objStartX - session.getSnapshot().table.ballRadius * 2;
+    const postImpactForwardDrift = settledCueX - impactCueX;
+
+    // With realistic Aramith COR (0.965), fast Strachan cloth (0.175), and 3D vertical spin scrub,
+    // a 100% power 0.70m straight center hit creeps only ~1.5-2.5 ball diameters instead of ~40cm.
+    expect(ballHits).toBeGreaterThanOrEqual(1);
+    expect(postImpactForwardDrift).toBeGreaterThanOrEqual(0);
+    expect(postImpactForwardDrift).toBeLessThan(0.16);
+  });
 });
