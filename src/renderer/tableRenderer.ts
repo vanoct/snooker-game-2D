@@ -169,7 +169,11 @@ function drawWoodRailGrain(
 
 /**
  * Draws one seamless sculpted cushion rail whose rounded jaw ends follow the exact
- * physical PocketJaw arcs without any exposed circle outlines.
+ * physical PocketJaw arcs:
+ * - Corner ends sweep 45 deg around the rounded snooker jaw and continue tangentially
+ *   at 45 deg directly into the corner pocket well (C1-continuous, zero gap).
+ * - Middle ends sweep around the rounded middle jaw directly to the rail backing inside
+ *   the middle pocket well.
  */
 function buildSculptedCushionPath(
   ctx: CanvasRenderingContext2D,
@@ -181,62 +185,71 @@ function buildSculptedCushionPath(
   ny: number,
   jawARadius: number,
   jawBRadius: number,
+  endAIsCorner: boolean,
+  endBIsCorner: boolean,
   cushionDepth: number,
 ): void {
-  // Unit tangent along A -> B
   const len = Math.hypot(bx - ax, by - ay);
   const tx = (bx - ax) / len;
   const ty = (by - ay) / len;
-  // Outward normal pointing into the cushion body (away from cloth)
+  // Outward normal pointing into the cushion body (away from playing cloth)
   const ox = -nx;
   const oy = -ny;
 
-  // Center of jaw circle A sits outward from A by jawARadius
   const jAx = ax + ox * jawARadius;
   const jAy = ay + oy * jawARadius;
-  // Center of jaw circle B sits outward from B by jawBRadius
   const jBx = bx + ox * jawBRadius;
   const jBy = by + oy * jawBRadius;
 
-  // Angle from jaw center to tangent point on cushion nose (direction = inward normal n)
   const angleToNose = Math.atan2(ny, nx);
-  // Determine sweep angle along each jaw arc until it reaches cushionDepth (capped cleanly at 78 deg)
-  const sweepA = Math.min(
-    Math.acos(Math.max(-1, Math.min(1, 1 - cushionDepth / jawARadius))),
-    (78 * Math.PI) / 180,
-  );
-  const sweepB = Math.min(
-    Math.acos(Math.max(-1, Math.min(1, 1 - cushionDepth / jawBRadius))),
-    (78 * Math.PI) / 180,
-  );
-
-  // Check handedness of (t, o) to know whether curving from nose toward pocket is CW or CCW
-  // At end B we curve outward in +t direction; at end A we curve outward in -t direction.
   const crossNO = nx * ty - ny * tx;
   const ccwB = crossNO < 0;
-  const endAngleB = ccwB ? angleToNose - sweepB : angleToNose + sweepB;
   const ccwA = !ccwB;
-  const startAngleA = ccwA ? angleToNose - sweepA : angleToNose + sweepA;
 
-  const outerEndBx = jBx + Math.cos(endAngleB) * jawBRadius;
-  const outerEndBy = jBy + Math.sin(endAngleB) * jawBRadius;
-  const outerEndAx = jAx + Math.cos(startAngleA) * jawARadius;
-  const outerEndAy = jAy + Math.sin(startAngleA) * jawARadius;
+  const computeEndGeometry = (
+    jx: number,
+    jy: number,
+    px: number,
+    py: number,
+    jawR: number,
+    isCorner: boolean,
+    ccw: boolean,
+  ) => {
+    const maxArcSweep = Math.acos(Math.max(-1, Math.min(1, 1 - cushionDepth / jawR)));
+    const sweep = isCorner ? Math.min(Math.PI / 4, maxArcSweep) : Math.min(maxArcSweep, (84 * Math.PI) / 180);
+    const endAngle = ccw ? angleToNose - sweep : angleToNose + sweep;
 
-  // Back rail line at distance cushionDepth behind the cushion face
-  const backBx = outerEndBx + ox * Math.max(0, cushionDepth - (outerEndBx - bx) * ox - (outerEndBy - by) * oy);
-  const backBy = outerEndBy + oy * Math.max(0, cushionDepth - (outerEndBx - bx) * ox - (outerEndBy - by) * oy);
-  const backAx = outerEndAx + ox * Math.max(0, cushionDepth - (outerEndAx - ax) * ox - (outerEndAy - ay) * oy);
-  const backAy = outerEndAy + oy * Math.max(0, cushionDepth - (outerEndAx - ax) * ox - (outerEndAy - ay) * oy);
+    const arcEndX = jx + Math.cos(endAngle) * jawR;
+    const arcEndY = jy + Math.sin(endAngle) * jawR;
+
+    // Tangent direction leaving the arc into the pocket mouth
+    const tanX = ccw ? Math.sin(endAngle) : -Math.sin(endAngle);
+    const tanY = ccw ? -Math.cos(endAngle) : Math.cos(endAngle);
+
+    // Extend along the exact tangent until reaching the cushion back line (depth = cushionDepth + 4px into rail)
+    const currentDepth = (arcEndX - px) * ox + (arcEndY - py) * oy;
+    const targetDepth = cushionDepth + 2;
+    const tanOutRate = tanX * ox + tanY * oy;
+    const extendDist =
+      tanOutRate > 1e-4 ? Math.max(0, (targetDepth - currentDepth) / tanOutRate) : 0;
+
+    return {
+      endAngle,
+      backX: arcEndX + tanX * extendDist,
+      backY: arcEndY + tanY * extendDist,
+    };
+  };
+
+  const endB = computeEndGeometry(jBx, jBy, bx, by, jawBRadius, endBIsCorner, ccwB);
+  const endA = computeEndGeometry(jAx, jAy, ax, ay, jawARadius, endAIsCorner, ccwA);
 
   ctx.beginPath();
   ctx.moveTo(ax, ay);
   ctx.lineTo(bx, by);
-  ctx.arc(jBx, jBy, jawBRadius, angleToNose, endAngleB, ccwB);
-  ctx.lineTo(backBx, backBy);
-  ctx.lineTo(backAx, backAy);
-  ctx.lineTo(outerEndAx, outerEndAy);
-  ctx.arc(jAx, jAy, jawARadius, startAngleA, angleToNose, !ccwA);
+  ctx.arc(jBx, jBy, jawBRadius, angleToNose, endB.endAngle, ccwB);
+  ctx.lineTo(endB.backX, endB.backY);
+  ctx.lineTo(endA.backX, endA.backY);
+  ctx.arc(jAx, jAy, jawARadius, endA.endAngle, angleToNose, !ccwA);
   ctx.closePath();
 }
 
@@ -399,15 +412,20 @@ export function createStaticTableCanvas(
   const rCornerPx = table.cornerJawRadius * vp.scale;
   const rMidPx = table.middleJawRadius * vp.scale;
 
-  // Segment jaw radii pairs matching buildTableGeometry segment order:
+  // Segment jaw radii & corner flags matching buildTableGeometry segment order:
   // [top-left, top-right, bottom-left, bottom-right, left, right]
-  const segmentJawPairs: readonly (readonly [number, number])[] = [
-    [rCornerPx, rMidPx],
-    [rMidPx, rCornerPx],
-    [rCornerPx, rMidPx],
-    [rMidPx, rCornerPx],
-    [rCornerPx, rCornerPx],
-    [rCornerPx, rCornerPx],
+  const segmentJawSpecs: readonly {
+    readonly rA: number;
+    readonly rB: number;
+    readonly cornerA: boolean;
+    readonly cornerB: boolean;
+  }[] = [
+    { rA: rCornerPx, rB: rMidPx, cornerA: true, cornerB: false },
+    { rA: rMidPx, rB: rCornerPx, cornerA: false, cornerB: true },
+    { rA: rCornerPx, rB: rMidPx, cornerA: true, cornerB: false },
+    { rA: rMidPx, rB: rCornerPx, cornerA: false, cornerB: true },
+    { rA: rCornerPx, rB: rCornerPx, cornerA: true, cornerB: true },
+    { rA: rCornerPx, rB: rCornerPx, cornerA: true, cornerB: true },
   ];
 
   ctx.save();
@@ -418,7 +436,7 @@ export function createStaticTableCanvas(
   geometry.segments.forEach((seg, idx) => {
     const a = worldToCanvas(seg.ax, seg.ay, vp);
     const b = worldToCanvas(seg.bx, seg.by, vp);
-    const [jawA, jawB] = segmentJawPairs[idx];
+    const spec = segmentJawSpecs[idx];
 
     buildSculptedCushionPath(
       ctx,
@@ -428,8 +446,10 @@ export function createStaticTableCanvas(
       b.y,
       seg.nx,
       seg.ny,
-      jawA,
-      jawB,
+      spec.rA,
+      spec.rB,
+      spec.cornerA,
+      spec.cornerB,
       vp.cushionThickness,
     );
 
