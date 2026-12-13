@@ -570,28 +570,6 @@ export function createStaticTableCanvas(
       vp.cushionThickness,
     );
 
-    // Soft under-lip ambient occlusion shadow cast onto the baize bed beneath each cushion rail
-    const aoDepth = Math.max(7, vp.scale * 0.024);
-    const aoGrad = ctx.createLinearGradient(
-      a.x,
-      a.y,
-      a.x + seg.nx * aoDepth,
-      a.y + seg.ny * aoDepth,
-    );
-    aoGrad.addColorStop(0, "rgba(2, 16, 8, 0.42)");
-    aoGrad.addColorStop(0.45, "rgba(2, 16, 8, 0.16)");
-    aoGrad.addColorStop(1, "rgba(2, 16, 8, 0)");
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.lineTo(b.x + seg.nx * aoDepth, b.y + seg.ny * aoDepth);
-    ctx.lineTo(a.x + seg.nx * aoDepth, a.y + seg.ny * aoDepth);
-    ctx.closePath();
-    ctx.fillStyle = aoGrad;
-    ctx.fill();
-    ctx.restore();
-
     // Directional 3D cushion slope shading with crisp taut rubber nose edge
     const grad = ctx.createLinearGradient(
       a.x - seg.nx * vp.cushionThickness,
@@ -604,11 +582,22 @@ export function createStaticTableCanvas(
     grad.addColorStop(0.9, "#1c8a51");
     grad.addColorStop(1, "#0a3f23");
 
+    // Pass 1: Wide soft ambient occlusion shadow cast onto baize (follows curved jaws seamlessly)
     ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.54)";
-    ctx.shadowBlur = Math.max(4, vp.scale * 0.013);
-    ctx.shadowOffsetX = seg.nx * Math.max(1.5, vp.scale * 0.005);
-    ctx.shadowOffsetY = seg.ny * Math.max(1.5, vp.scale * 0.005);
+    ctx.shadowColor = "rgba(2, 14, 8, 0.38)";
+    ctx.shadowBlur = Math.max(8, vp.scale * 0.024);
+    ctx.shadowOffsetX = seg.nx * Math.max(2.5, vp.scale * 0.008);
+    ctx.shadowOffsetY = seg.ny * Math.max(2.5, vp.scale * 0.008);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+
+    // Pass 2: Tight crisp contact shadow right under the taut cushion nose
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.52)";
+    ctx.shadowBlur = Math.max(3, vp.scale * 0.009);
+    ctx.shadowOffsetX = seg.nx * Math.max(1, vp.scale * 0.0035);
+    ctx.shadowOffsetY = seg.ny * Math.max(1, vp.scale * 0.0035);
     ctx.fillStyle = grad;
     ctx.fill();
     ctx.restore();
