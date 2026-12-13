@@ -49,9 +49,9 @@ export function createStandardOpeningRack(
   const spots = getTableSpots(table);
   const centerY = table.height * 0.5;
 
-  // Cue ball starts inside D-Zone (left of baulk line, safely clear of baulk colours)
-  const cueX = table.baulkLineX - table.dZoneRadius * 0.5;
-  const cueY = centerY + table.dZoneRadius * 0.5;
+  // Pro tournament break-off position: on the baulk line between Brown and Yellow (slightly toward Yellow)
+  const cueX = table.baulkLineX;
+  const cueY = centerY + table.dZoneRadius * 0.56;
 
   const balls: BallState[] = [
     createRestingBall(0, "cue", 0, cueX, cueY),

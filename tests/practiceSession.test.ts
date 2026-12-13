@@ -75,8 +75,8 @@ describe("PracticeSession", () => {
     });
 
     const beforeCue = session.getSnapshot().balls.find((b) => b.kind === "cue")!;
-    // Aim straight up along open baulk cloth (x = 0.591 has ~1.0m clear cloth to the top rail)
-    session.strike({ angleRad: -Math.PI / 2, power: 0.18 });
+    // Aim straight left into open baulk cloth (~0.71m clear to the baulk cushion)
+    session.strike({ angleRad: Math.PI, power: 0.1 });
 
     const during = session.getSnapshot();
     expect(during.phase).toBe("SIMULATING");
@@ -84,14 +84,14 @@ describe("PracticeSession", () => {
 
     const afterOneStep = session.step(1 / 60);
     const movingCue = afterOneStep.balls.find((b) => b.kind === "cue")!;
-    expect(movingCue.y).toBeLessThan(beforeCue.y);
-    expect(movingCue.x).toBeCloseTo(beforeCue.x, 9);
+    expect(movingCue.x).toBeLessThan(beforeCue.x);
+    expect(movingCue.y).toBeCloseTo(beforeCue.y, 9);
 
     const settled = session.runUntilSettled();
     expect(settled.phase).toBe("AIMING");
 
     const finalCue = settled.balls.find((b) => b.kind === "cue")!;
-    expect(finalCue.y).toBeLessThan(beforeCue.y - 0.3);
+    expect(finalCue.x).toBeLessThan(beforeCue.x - 0.15);
     expect(finalCue.vx).toBe(0);
     expect(finalCue.vy).toBe(0);
     expect(finalCue.omegaX).toBe(0);
@@ -215,12 +215,12 @@ describe("PracticeSession", () => {
       physics: { rackJitterMeters: 0, rollingResistance: 0.04 },
     });
 
-    const startCueY = fastCloth.getSnapshot().balls.find((b) => b.kind === "cue")!.y;
-    fastCloth.strike({ angleRad: -Math.PI / 2, power: 0.12 });
-    slowCloth.strike({ angleRad: -Math.PI / 2, power: 0.12 });
+    const startCueX = fastCloth.getSnapshot().balls.find((b) => b.kind === "cue")!.x;
+    fastCloth.strike({ angleRad: Math.PI, power: 0.08 });
+    slowCloth.strike({ angleRad: Math.PI, power: 0.08 });
 
-    const fastDist = startCueY - fastCloth.runUntilSettled().balls.find((b) => b.kind === "cue")!.y;
-    const slowDist = startCueY - slowCloth.runUntilSettled().balls.find((b) => b.kind === "cue")!.y;
+    const fastDist = startCueX - fastCloth.runUntilSettled().balls.find((b) => b.kind === "cue")!.x;
+    const slowDist = startCueX - slowCloth.runUntilSettled().balls.find((b) => b.kind === "cue")!.x;
 
     expect(fastDist).toBeGreaterThan(slowDist * 2);
   });
