@@ -31,8 +31,10 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 20px;
-  background: rgba(10, 15, 19, 0.85);
+  gap: 10px;
+  height: 44px;
+  padding: 0 16px;
+  background: rgba(10, 15, 19, 0.88);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(8px);
   flex-shrink: 0;
@@ -152,6 +154,40 @@ body,
   background: rgba(255, 255, 255, 0.16);
   color: #f8fafc;
   font-weight: 600;
+}
+
+.audio-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+}
+
+.mute-btn {
+  padding: 3px 7px;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.mute-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.mute-btn.is-muted {
+  color: #fca5a5;
+}
+
+.volume-slider {
+  width: 58px;
+  accent-color: #22c55e;
+  cursor: pointer;
 }
 
 .table-stage {

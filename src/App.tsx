@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createSnookerSoundEngine, type SnookerSoundEngine } from "./audio/soundEngine";
 import { CueTipControl } from "./components/CueTipControl";
 import { createPracticeSession } from "./core/practiceSession";
 import type { CueTipOffset, PracticeSession, SessionPhase } from "./core/types";
@@ -22,6 +23,7 @@ import {
 
 const INITIAL_RACK_SEED = 20260101;
 const DEFAULT_POWER_RATIO = 0.45;
+const DEFAULT_AUDIO_VOLUME = 0.75;
 const MIN_STRIKE_POWER = 0.01;
 const MAX_FRAME_DT_SECONDS = 0.05;
 const CUSHION_IMPACT_DURATION_MS = 95;
@@ -44,6 +46,10 @@ export function App() {
   const sessionRef = useRef<PracticeSession | null>(null);
   if (sessionRef.current === null) {
     sessionRef.current = createPracticeSession({ seed: INITIAL_RACK_SEED });
+  }
+  const soundEngineRef = useRef<SnookerSoundEngine | null>(null);
+  if (soundEngineRef.current === null) {
+    soundEngineRef.current = createSnookerSoundEngine(DEFAULT_AUDIO_VOLUME);
   }
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -81,6 +87,8 @@ export function App() {
   const [guidelineLevel, setGuidelineLevel] = useState<GuidelineLevel>("practice");
   const [isLoupeActive, setIsLoupeActive] = useState<boolean>(false);
   const [isFastForwarding, setIsFastForwarding] = useState<boolean>(false);
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [volume, setVolume] = useState<number>(DEFAULT_AUDIO_VOLUME);
 
   const tipOffsetRef = useRef<CueTipOffset>(tipOffset);
   tipOffsetRef.current = tipOffset;
@@ -164,6 +172,19 @@ export function App() {
     const vp = computeTableViewport(width, height, dpr, snapshot.table);
     viewportRef.current = vp;
     staticTableRef.current = createStaticTableCanvas(vp, snapshot.table);
+  }, []);
+
+  useEffect(() => {
+    const unlockOnGesture = () => {
+      soundEngineRef.current?.unlock();
+    };
+    window.addEventListener("pointerdown", unlockOnGesture, { once: true });
+    window.addEventListener("keydown", unlockOnGesture, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlockOnGesture);
+      window.removeEventListener("keydown", unlockOnGesture);
+      soundEngineRef.current?.dispose();
+    };
   }, []);
 
   useEffect(() => {
@@ -312,6 +333,11 @@ export function App() {
         prevPhaseRef.current = snapshot.phase;
 
         syncUiFromSnapshot(session);
+
+        // Synthesize procedural Web Audio impulse sounds for cue strikes, ball clacks, cushions, and pots
+        if (snapshot.recentEvents.length > 0) {
+          soundEngineRef.current?.playEvents(snapshot.recentEvents);
+        }
 
         // Smooth camera zoom loupe focused on target impact zone while Z is held during AIMING
         const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
@@ -519,6 +545,26 @@ export function App() {
     setPowerRatio(nextPower);
   };
 
+  const handleToggleMute = () => {
+    soundEngineRef.current?.unlock();
+    setIsMuted((prev) => {
+      const next = !prev;
+      soundEngineRef.current?.setMuted(next);
+      return next;
+    });
+  };
+
+  const handleVolumeChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    soundEngineRef.current?.unlock();
+    const nextVol = Number(event.target.value) / 100;
+    setVolume(nextVol);
+    soundEngineRef.current?.setVolume(nextVol);
+    if (nextVol > 0 && isMuted) {
+      setIsMuted(false);
+      soundEngineRef.current?.setMuted(false);
+    }
+  };
+
   const handleReset = () => {
     const session = sessionRef.current;
     if (!session) {
@@ -595,6 +641,29 @@ export function App() {
             >
               6红点训练球
             </button>
+          </div>
+
+          <div className="audio-control" aria-label="音效控制">
+            <button
+              type="button"
+              className={`mute-btn ${isMuted ? "is-muted" : ""}`}
+              onClick={handleToggleMute}
+              title={isMuted ? "取消静音" : "静音"}
+              aria-label={isMuted ? "取消静音" : "静音"}
+            >
+              {isMuted ? "静音" : "音效"}
+            </button>
+            <input
+              type="range"
+              className="volume-slider"
+              min={0}
+              max={100}
+              step={5}
+              value={isMuted ? 0 : Math.round(volume * 100)}
+              onChange={handleVolumeChange}
+              onPointerUp={(event) => event.currentTarget.blur()}
+              aria-label="主音量"
+            />
           </div>
 
           <button type="button" className="reset-btn" onClick={handleReset}>

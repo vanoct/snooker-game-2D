@@ -70,7 +70,8 @@ function drawClothGrain(
   ctx.rect(left, top, width, height);
   ctx.clip();
 
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.016)";
+  // Subtle directional Strachan baize weave lines
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.015)";
   ctx.lineWidth = 1;
   for (let y = top; y < top + height; y += 3) {
     ctx.beginPath();
@@ -78,6 +79,20 @@ function drawClothGrain(
     ctx.lineTo(left + width, y);
     ctx.stroke();
   }
+
+  // Fine deterministic micro-wool fiber speckle for tactile cloth depth
+  let rng = 0x2468ace1;
+  const speckleCount = Math.min(2600, Math.floor((width * height) / 360));
+  for (let i = 0; i < speckleCount; i++) {
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+    const rx = (rng >>> 8) / 16777216;
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+    const ry = (rng >>> 8) / 16777216;
+    const bright = (rng & 1) === 0;
+    ctx.fillStyle = bright ? "rgba(255, 255, 255, 0.02)" : "rgba(0, 0, 0, 0.028)";
+    ctx.fillRect(left + rx * width, top + ry * height, 1.4, 1.4);
+  }
+
   ctx.restore();
 }
 

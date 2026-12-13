@@ -9,7 +9,7 @@ interface CueTipControlProps {
   readonly onChange: (next: CueTipOffset) => void;
 }
 
-const DIAL_SIZE = 104;
+const DIAL_SIZE = 90;
 const DIAL_RADIUS = DIAL_SIZE / 2;
 const KEYBOARD_STEP = 0.14;
 
