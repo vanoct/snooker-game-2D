@@ -208,7 +208,35 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     expect(respottedPink.x).toBeCloseTo(spots.black.x, 4);
     expect(respottedPink.y).toBeCloseTo(spots.black.y, 4);
 
-    // Scenario B: All 6 colour spots occupied, AND top-cushion side of black spot is packed with reds
+    // Scenario B1 (Step 3a): All 6 colour spots occupied, top-cushion side of pink spot IS clear
+    // -> pink potted must respot on the longitudinal centre line toward the TOP cushion (+x) nearest its own spot!
+    const allSixOccupied: InitialBallPlacement[] = [
+      { id: 1, kind: "red", points: 1, x: spots.yellow.x, y: spots.yellow.y },
+      { id: 2, kind: "red", points: 1, x: spots.green.x, y: spots.green.y },
+      { id: 3, kind: "red", points: 1, x: spots.brown.x, y: spots.brown.y },
+      { id: 4, kind: "red", points: 1, x: spots.blue.x, y: spots.blue.y },
+      { id: 5, kind: "red", points: 1, x: spots.pink.x, y: spots.pink.y },
+      { id: 6, kind: "red", points: 1, x: spots.black.x, y: spots.black.y },
+    ];
+    const sessionStep3a = createPracticeSession({
+      seed: 101,
+      mode: "rule-break",
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: pX - pux * 0.22, y: pY - puy * 0.22 },
+        { id: 20, kind: "pink", points: 6, x: pX, y: pY },
+        ...allSixOccupied,
+      ],
+    });
+    sessionStep3a.strike({ angleRad: Math.atan2(puy, pux), power: 0.35, tipOffset: { x: 0, y: -0.4 } });
+    const resStep3a = sessionStep3a.runUntilSettled();
+    const pink3a = resStep3a.balls.find((b) => b.kind === "pink")!;
+    expect(pink3a.potted).toBe(false);
+    expect(pink3a.y).toBeCloseTo(spots.pink.y, 4);
+    expect(pink3a.x).toBeGreaterThan(spots.pink.x);
+    expect(pink3a.x - spots.pink.x).toBeGreaterThanOrEqual(2 * r + 0.0004);
+    expect(pink3a.x - spots.pink.x).toBeLessThan(2 * r + 0.005);
+
+    // Scenario B2 (Step 3b): All 6 colour spots occupied, AND top-cushion side of black spot is packed with reds
     // -> black potted (foul on red turn) must scan toward top cushion first; when blocked, fall back toward baulk cushion along centre line!
     const topRightCornerX = STANDARD_TABLE_DIMENSIONS.width;
     const bX = topRightCornerX - 0.22;
@@ -289,32 +317,51 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     const ux = (topRightX - tX) / len;
     const uy = (0 - tY) / len;
 
-    // 1. Final red + yellow & black on table -> pot final red -> ballOn is any-color -> miss colour -> clearance begins at yellow
+    // 1. Final red potted -> legally pot free black colour (respots!) -> enters colour clearance at yellow (2)
+    const tlX = 0.22;
+    const tlY = 0.22;
+    const tlLen = Math.hypot(0 - tlX, 0 - tlY);
+    const tlx = (0 - tlX) / tlLen;
+    const tly = (0 - tlY) / tlLen;
+    const blX = 0;
+    const blY = STANDARD_TABLE_DIMENSIONS.height;
+    const rBall = STANDARD_TABLE_DIMENSIONS.ballRadius;
+
     const sessionClearance = createPracticeSession({
       seed: 20,
       mode: "rule-break",
       initialBalls: [
-        { id: 0, kind: "cue", points: 0, x: tX - ux * 0.22, y: tY - uy * 0.22 },
-        { id: 1, kind: "red", points: 1, x: tX, y: tY },
-        { id: 16, kind: "yellow", points: 2, x: 1.2, y: 0.6 },
-        { id: 21, kind: "black", points: 7, x: 2.4, y: 1.2 },
+        { id: 0, kind: "cue", points: 0, x: tlX - tlx * 0.22, y: tlY - tly * 0.22 },
+        { id: 1, kind: "red", points: 1, x: tlX, y: tlY },
+        { id: 16, kind: "yellow", points: 2, x: 1.5, y: 0.7 },
+        { id: 21, kind: "black", points: 7, x: 0.2, y: blY - 0.2 },
       ],
     });
 
-    sessionClearance.strike({ angleRad: Math.atan2(uy, ux), power: 0.35, tipOffset: { x: 0, y: -0.4 } });
+    sessionClearance.strike({ angleRad: Math.atan2(tly, tlx), power: 0.34, tipOffset: { x: 0, y: -0.35 } });
     const afterLastRed = sessionClearance.runUntilSettled();
     expect(afterLastRed.rules.redsRemaining).toBe(0);
     expect(afterLastRed.rules.ballOn).toEqual({ kind: "any-color" });
 
-    // Legally hit yellow without potting -> ends free colour turn and enters colour clearance (yellow on!)
+    // Legally nominate and pot free black after the last red -> black respots AND clearance starts at yellow!
     const cue1 = afterLastRed.balls.find((b) => b.kind === "cue")!;
-    const yellow1 = afterLastRed.balls.find((b) => b.kind === "yellow")!;
-    sessionClearance.nominateColor("yellow");
+    const blk1 = afterLastRed.balls.find((b) => b.kind === "black")!;
+    const pDx1 = blX - blk1.x;
+    const pDy1 = blY - blk1.y;
+    const pDist1 = Math.hypot(pDx1, pDy1);
+    const ghostX1 = blk1.x - (pDx1 / pDist1) * (2 * rBall);
+    const ghostY1 = blk1.y - (pDy1 / pDist1) * (2 * rBall);
+    expect(sessionClearance.nominateColor("black")).toBe(true);
     sessionClearance.strike({
-      angleRad: Math.atan2(yellow1.y - cue1.y, yellow1.x - cue1.x),
-      power: 0.3,
+      angleRad: Math.atan2(ghostY1 - cue1.y, ghostX1 - cue1.x),
+      power: 0.45,
+      tipOffset: { x: 0, y: -0.35 },
     });
     const inClearance = sessionClearance.runUntilSettled();
+    expect(inClearance.rules.lastOutcome?.isFoul).toBe(false);
+    expect(inClearance.rules.currentBreak).toBe(8);
+    expect(inClearance.rules.lastOutcome?.respottedColors).toEqual(["black"]);
+    expect(inClearance.balls.find((b) => b.kind === "black")!.potted).toBe(false);
     expect(inClearance.rules.ballOn).toEqual({ kind: "color", color: "yellow" });
 
     // 2. Final black potted resulting in exact tie (frameScore 13 + 7 = 20 === opponentScore 20) -> Re-spotted Black!
@@ -340,11 +387,31 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     expect(afterTieBlack.phase).toBe("PLACING_CUE_BALL");
     expect(afterTieBlack.rules.ballOn).toEqual({ kind: "color", color: "black" });
 
-    // Black ball is respotted cleanly on the black spot
     const respottedBlack = afterTieBlack.balls.find((b) => b.kind === "black")!;
     expect(respottedBlack.potted).toBe(false);
     expect(respottedBlack.x).toBeCloseTo(spots.black.x, 4);
     expect(respottedBlack.y).toBeCloseTo(spots.black.y, 4);
+
+    // 3. Non-potting foul on final black that ties scores (frameScore 27 vs opponentScore 20 + 7 = 27)
+    // -> must STILL respot black onto black spot and enter Re-spotted Black!
+    const sessionFoulTie = createPracticeSession({
+      seed: 22,
+      mode: "rule-break",
+      initialScores: { frameScore: 27, opponentScore: 20 },
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: 1.0, y: 0.889 },
+        { id: 21, kind: "black", points: 7, x: 2.0, y: 0.4 }, // away from black spot
+      ],
+    });
+    // Deliberately miss black completely -> 7-point foul ties score 27:27
+    sessionFoulTie.strike({ angleRad: Math.PI, power: 0.15 });
+    const afterFoulTie = sessionFoulTie.runUntilSettled();
+    expect(afterFoulTie.rules.isRespottedBlack).toBe(true);
+    expect(afterFoulTie.phase).toBe("PLACING_CUE_BALL");
+    const blkFoulTie = afterFoulTie.balls.find((b) => b.kind === "black")!;
+    expect(blkFoulTie.potted).toBe(false);
+    expect(blkFoulTie.x).toBeCloseTo(spots.black.x, 4);
+    expect(blkFoulTie.y).toBeCloseTo(spots.black.y, 4);
   });
 
   it("scores red -> nominated black (respotted) -> red, clears yellow->black in order to FRAME_OVER, and preserves highestBreak across resetRack", () => {

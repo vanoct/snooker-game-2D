@@ -245,6 +245,15 @@ export function findRespotPosition(
   return ownSpot;
 }
 
+export function resetBallKinematics(ball: BallState): void {
+  ball.vx = 0;
+  ball.vy = 0;
+  ball.omegaX = 0;
+  ball.omegaY = 0;
+  ball.omegaZ = 0;
+  ball.quat = { ...IDENTITY_QUAT };
+}
+
 export function respotColorBalls(
   colorsToRespot: readonly ColorBallKind[],
   balls: BallState[],
@@ -268,12 +277,7 @@ export function respotColorBalls(
     const pos = findRespotPosition(color, balls, ball.id, table);
     ball.x = pos.x;
     ball.y = pos.y;
-    ball.vx = 0;
-    ball.vy = 0;
-    ball.omegaX = 0;
-    ball.omegaY = 0;
-    ball.omegaZ = 0;
-    ball.quat = { ...IDENTITY_QUAT };
+    resetBallKinematics(ball);
     ball.potted = false;
     respotted.push(color);
   }
@@ -531,9 +535,9 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
         frameEnded = true;
         nextPhase = "FRAME_OVER";
       } else if (frameScore === opponentScore) {
-        if (blackPotted) {
-          colorsToRespot.push("black");
-        }
+        // WPBSA Re-spotted Black: even on a non-potting foul that ties scores,
+        // black is always respotted on its spot and cue ball returns to D-Zone.
+        colorsToRespot.push("black");
         nextIsRespottedBlack = true;
         enteredRespottedBlack = true;
         nextBallOn = { kind: "color", color: "black" };
@@ -554,26 +558,28 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     // - On foul: all potted colours respot (reds NEVER respot).
     // - On legal "any-color" pot: the potted colour respots.
     // - On legal clearance "color" pot: stays potted.
-    if (isFoul) {
-      for (const c of pottedColors) {
-        colorsToRespot.push(c.kind);
-      }
-    } else if (ballOn.kind === "any-color") {
+    if (isFoul || ballOn.kind === "any-color") {
       for (const c of pottedColors) {
         colorsToRespot.push(c.kind);
       }
     }
+  }
 
+  // If entering Re-spotted Black, pick up cue ball so it doesn't block the black spot during respot
+  if (enteredRespottedBlack && cueBall) {
+    cueBall.potted = true;
+    resetBallKinematics(cueBall);
+  }
+
+  const respottedColors = respotColorBalls(colorsToRespot, balls, table);
+
+  if (!isFinalBlackTurn) {
     const redsRemaining = balls.filter((b) => b.kind === "red" && !b.potted).length;
     if (!isFoul && ballOn.kind === "red" && pottedReds.length > 0) {
       nextBallOn = { kind: "any-color" };
     } else if (redsRemaining > 0) {
       nextBallOn = { kind: "red" };
     } else {
-      // Perform respot before inspecting lowest remaining colour on table (e.g., after potting colour on last red)
-      const respottedNow = respotColorBalls(colorsToRespot, balls, table);
-      colorsToRespot.length = 0;
-
       const lowestColor = findLowestColorOnTable(balls);
       if (lowestColor === null) {
         frameEnded = true;
@@ -582,41 +588,8 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
       } else {
         nextBallOn = { kind: "color", color: lowestColor };
       }
-
-      return {
-        nextPhase,
-        nextBallOn,
-        frameScore,
-        opponentScore,
-        currentBreak,
-        highestBreak,
-        isRespottedBlack: nextIsRespottedBlack,
-        outcome: {
-          isFoul,
-          foulPoints,
-          foulReasons,
-          pointsScored,
-          firstBallHitKind: firstBallHit ? firstBallHit.kind : null,
-          pottedKinds: pottedBalls.map((b) => b.kind),
-          respottedColors: respottedNow,
-          enteredRespottedBlack,
-          frameEnded,
-        },
-      };
     }
   }
-
-  // If entering Re-spotted Black, pick up cue ball so it doesn't block the black spot during respot
-  if (enteredRespottedBlack && cueBall) {
-    cueBall.potted = true;
-    cueBall.vx = 0;
-    cueBall.vy = 0;
-    cueBall.omegaX = 0;
-    cueBall.omegaY = 0;
-    cueBall.omegaZ = 0;
-  }
-
-  const respottedColors = respotColorBalls(colorsToRespot, balls, table);
 
   return {
     nextPhase,

@@ -215,44 +215,35 @@ export function App() {
     (session: PracticeSession) => {
       const snap = session.getSnapshot();
       setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
-      setRules((prev) => {
-        if (
-          prev.ballOn.kind === snap.rules.ballOn.kind &&
-          (prev.ballOn.kind !== "color" ||
-            (snap.rules.ballOn.kind === "color" && prev.ballOn.color === snap.rules.ballOn.color)) &&
-          prev.nominatedColor === snap.rules.nominatedColor &&
-          prev.nominationSource === snap.rules.nominationSource &&
-          prev.frameScore === snap.rules.frameScore &&
-          prev.opponentScore === snap.rules.opponentScore &&
-          prev.currentBreak === snap.rules.currentBreak &&
-          prev.highestBreak === snap.rules.highestBreak &&
-          prev.remainingPoints === snap.rules.remainingPoints &&
-          prev.redsRemaining === snap.rules.redsRemaining &&
-          prev.isRespottedBlack === snap.rules.isRespottedBlack &&
-          prev.lastOutcome === snap.rules.lastOutcome
-        ) {
-          return prev;
-        }
-        return snap.rules;
-      });
+      setRules((prev) => (prev === snap.rules ? prev : snap.rules));
       syncAutoLockedColor(session);
     },
     [syncAutoLockedColor],
   );
 
+  const confirmCueBallAt = useCallback(
+    (x: number, y: number) => {
+      const session = sessionRef.current;
+      if (!session) {
+        return;
+      }
+      if (session.placeCueBall(x, y)) {
+        placementPreviewRef.current = null;
+        hasFineTunedRef.current = false;
+        updateAimAngle(0);
+        syncUiFromSnapshot(session);
+      }
+    },
+    [syncUiFromSnapshot, updateAimAngle],
+  );
+
   const confirmCurrentCuePlacement = useCallback(() => {
-    const session = sessionRef.current;
     const preview = placementPreviewRef.current;
-    if (!session || !preview || !preview.isValid) {
+    if (!preview || !preview.isValid) {
       return;
     }
-    if (session.placeCueBall(preview.x, preview.y)) {
-      placementPreviewRef.current = null;
-      hasFineTunedRef.current = false;
-      updateAimAngle(0);
-      syncUiFromSnapshot(session);
-    }
-  }, [syncUiFromSnapshot, updateAimAngle]);
+    confirmCueBallAt(preview.x, preview.y);
+  }, [confirmCueBallAt]);
 
   const rebuildCanvasSize = useCallback(() => {
     const canvas = canvasRef.current;
@@ -644,11 +635,8 @@ export function App() {
       const preview = session.previewCueBallPlacement(worldPos.x, worldPos.y);
       placementPreviewRef.current = preview;
       setIsPlacementValid(preview.isValid);
-      if (preview.isValid && session.placeCueBall(preview.x, preview.y)) {
-        placementPreviewRef.current = null;
-        hasFineTunedRef.current = false;
-        updateAimAngle(0);
-        syncUiFromSnapshot(session);
+      if (preview.isValid) {
+        confirmCueBallAt(preview.x, preview.y);
       }
       return;
     }
@@ -671,8 +659,9 @@ export function App() {
 
     soundEngineRef.current?.unlock();
 
-    // On an any-color turn before locking aim, clicking directly on any colour ball explicitly nominates it
-    if (!aimRef.current.isLocked && snap.rules.ballOn.kind === "any-color") {
+    // On an any-color turn (both before and after locking direction), clicking another colour ball
+    // explicitly nominates it without deadlocking aim-lock or firing an unintended shot.
+    if (snap.rules.ballOn.kind === "any-color") {
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
       const pickRadius = snap.table.ballRadius * 1.45;
       const clickedColorBall = snap.balls.find(
@@ -682,10 +671,14 @@ export function App() {
           Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
       );
       if (clickedColorBall && isColorBall(clickedColorBall.kind)) {
-        if (session.nominateColor(clickedColorBall.kind)) {
-          syncUiFromSnapshot(session);
+        const currentHighlight = resolveHighlightedColor(snap.rules, aimRef.current);
+        const currentTargetColor = currentHighlight?.color ?? null;
+        if (clickedColorBall.kind !== currentTargetColor) {
+          if (session.nominateColor(clickedColorBall.kind)) {
+            syncUiFromSnapshot(session);
+          }
+          return;
         }
-        return;
       }
     }
 
@@ -850,6 +843,12 @@ export function App() {
         text: `单局清台完成 · 局分 ${rules.frameScore} : ${rules.opponentScore} · 历史最高单杆 ${rules.highestBreak}`,
       };
     }
+    if (phase === "PLACING_CUE_BALL" && !isPlacementValid) {
+      return {
+        kind: "foul" as const,
+        text: "位置与台面球重叠（< 2R + 0.5 mm），请移至开球区空白处",
+      };
+    }
     if (phase === "PLACING_CUE_BALL" && rules.isRespottedBlack) {
       return {
         kind: "respotted" as const,
@@ -861,17 +860,17 @@ export function App() {
         rules.lastOutcome.respottedColors.length > 0
           ? ` · 已复位${rules.lastOutcome.respottedColors.map((c) => COLOR_LABELS_ZH[c]).join("、")}`
           : "";
+      const placeSuffix =
+        phase === "PLACING_CUE_BALL" ? " · 请在开球区（D-Zone）重新放置母球" : "";
       return {
         kind: "foul" as const,
-        text: `犯规 +${rules.lastOutcome.foulPoints} · ${rules.lastOutcome.foulReasons.join(" / ")}${respotSuffix}`,
+        text: `犯规 +${rules.lastOutcome.foulPoints} · ${rules.lastOutcome.foulReasons.join(" / ")}${respotSuffix}${placeSuffix}`,
       };
     }
     if (phase === "PLACING_CUE_BALL") {
       return {
         kind: "info" as const,
-        text: isPlacementValid
-          ? "开球区摆球：移动光标选位，单击或按 Enter 确认放置母球"
-          : "位置与台面球重叠（< 2R + 0.5 mm），请移至开球区空白处",
+        text: "开球区摆球：移动光标选位，单击或按 Enter 确认放置母球",
       };
     }
     return null;

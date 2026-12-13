@@ -2,7 +2,6 @@ import { computeAimPreview as computeTableAimPreview } from "./aimPreview";
 import { DEFAULT_PHYSICS_CONFIG, STANDARD_TABLE_DIMENSIONS } from "./config";
 import { applyCueStrike, stepPhysicsFixed } from "./physics";
 import { buildTableGeometry } from "./pockets";
-import { IDENTITY_QUAT } from "./quat";
 import { createBallsFromPlacements, createStandardOpeningRack } from "./rack";
 import {
   computeRemainingPoints,
@@ -10,6 +9,7 @@ import {
   evaluateCueBallPlacement,
   evaluateShotRules,
   isColorBall,
+  resetBallKinematics,
 } from "./rules";
 import type {
   BallOn,
@@ -23,6 +23,7 @@ import type {
   PracticeMode,
   PracticeSession,
   PracticeSessionOptions,
+  RuleState,
   SessionPhase,
   SessionSnapshot,
   ShotRuleOutcome,
@@ -87,32 +88,48 @@ export function createPracticeSession(
     }
   }
 
-  const getSnapshot = (): SessionSnapshot => {
-    const redsRemaining = balls.filter((b) => b.kind === "red" && !b.potted).length;
-    return {
-      phase,
-      table,
-      physics,
-      balls: balls.map(cloneBallSnapshot),
-      shotCount,
-      recentEvents: [...recentEvents],
-      shotEvents: [...shotEvents],
-      rules: {
-        mode,
-        ballOn,
-        nominatedColor,
-        nominationSource,
-        frameScore,
-        opponentScore,
-        currentBreak,
-        highestBreak,
-        remainingPoints: computeRemainingPoints(balls, ballOn, phase, isRespottedBlack),
-        redsRemaining,
-        isRespottedBlack,
-        lastOutcome,
-      },
-    };
+  let cachedRules: RuleState = Object.freeze({
+    mode,
+    ballOn,
+    nominatedColor,
+    nominationSource,
+    frameScore,
+    opponentScore,
+    currentBreak,
+    highestBreak,
+    remainingPoints: computeRemainingPoints(balls, ballOn, phase, isRespottedBlack),
+    redsRemaining: balls.filter((b) => b.kind === "red" && !b.potted).length,
+    isRespottedBlack,
+    lastOutcome,
+  });
+
+  const refreshCachedRules = (): void => {
+    cachedRules = Object.freeze({
+      mode,
+      ballOn,
+      nominatedColor,
+      nominationSource,
+      frameScore,
+      opponentScore,
+      currentBreak,
+      highestBreak,
+      remainingPoints: computeRemainingPoints(balls, ballOn, phase, isRespottedBlack),
+      redsRemaining: balls.filter((b) => b.kind === "red" && !b.potted).length,
+      isRespottedBlack,
+      lastOutcome,
+    });
   };
+
+  const getSnapshot = (): SessionSnapshot => ({
+    phase,
+    table,
+    physics,
+    balls: balls.map(cloneBallSnapshot),
+    shotCount,
+    recentEvents: [...recentEvents],
+    shotEvents: [...shotEvents],
+    rules: cachedRules,
+  });
 
   const finalizeShot = (completedShotEvents: readonly PhysicsEvent[]): void => {
     if (mode === "rule-break") {
@@ -140,8 +157,10 @@ export function createPracticeSession(
       nominatedColor = null;
       nominationSource = null;
       activeShotTargetColor = null;
+      refreshCachedRules();
     } else {
       phase = "AIMING";
+      refreshCachedRules();
     }
     timeAccumulator = 0;
   };
@@ -182,14 +201,10 @@ export function createPracticeSession(
       }
       cueBall.x = preview.x;
       cueBall.y = preview.y;
-      cueBall.vx = 0;
-      cueBall.vy = 0;
-      cueBall.omegaX = 0;
-      cueBall.omegaY = 0;
-      cueBall.omegaZ = 0;
-      cueBall.quat = { ...IDENTITY_QUAT };
+      resetBallKinematics(cueBall);
       cueBall.potted = false;
       phase = "AIMING";
+      refreshCachedRules();
       return true;
     },
     nominateColor(color: ColorBallKind): boolean {
@@ -202,6 +217,7 @@ export function createPracticeSession(
       }
       nominatedColor = color;
       nominationSource = "manual";
+      refreshCachedRules();
       return true;
     },
     strike(shot: StrikeInput): void {
@@ -252,6 +268,7 @@ export function createPracticeSession(
       pendingStepEvents = [strikeEvent];
       recentEvents = [strikeEvent];
       shotEvents = [strikeEvent];
+      refreshCachedRules();
     },
     step(dtSeconds: number, timeScale = 1): SessionSnapshot {
       const stepEvents: PhysicsEvent[] = pendingStepEvents;
@@ -322,6 +339,7 @@ export function createPracticeSession(
       pendingStepEvents = [];
       recentEvents = [];
       shotEvents = [];
+      refreshCachedRules();
       return getSnapshot();
     },
   };
