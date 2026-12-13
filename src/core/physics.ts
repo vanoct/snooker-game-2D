@@ -438,15 +438,21 @@ function resolveBoundaryBounce(
   const maxSpinJt = physics.cushionFriction * jn;
   const jtSpin = Math.max(-maxSpinJt, Math.min(maxSpinJt, (2 / 7) * (r * ball.omegaZ)));
 
+  const prevVx = ball.vx;
+  const prevVy = ball.vy;
   const jt = jtDrag + jtSpin;
   ball.vx += jn * nx + jt * tx;
   ball.vy += jn * ny + jt * ty;
   ball.omegaZ -= (2.5 * jtSpin) / r;
 
-  // Damping of normal rolling spin on high-nose cushion compression
-  const rollNormalDot = ball.omegaX * tx + ball.omegaY * ty;
-  ball.omegaX -= physics.cushionRollDamping * rollNormalDot * tx;
-  ball.omegaY -= physics.cushionRollDamping * rollNormalDot * ty;
+  // Cushion nose (~1.3-1.4 R above slate) plus vertical cushion friction realigns the
+  // ball's rolling spin with its post-bounce velocity while damping any pre-impact excess
+  // top/backspin, preventing both artificial reverse-spin braking and runaway overspin.
+  const excessOmegaX = ball.omegaX - prevVy / r;
+  const excessOmegaY = ball.omegaY + prevVx / r;
+  const retainedExcess = Math.max(0, 1 - physics.cushionNoseTorqueFactor);
+  ball.omegaX = ball.vy / r + excessOmegaX * retainedExcess;
+  ball.omegaY = -ball.vx / r + excessOmegaY * retainedExcess;
 
   events.push({
     kind: "cushion",

@@ -73,7 +73,7 @@ export interface PhysicsConfig {
   readonly cushionSpeedLoss: number;
   readonly cushionFriction: number;
   readonly cushionTangentialDrag: number;
-  readonly cushionRollDamping: number;
+  readonly cushionNoseTorqueFactor: number;
   readonly pocketFallPullMargin: number;
   readonly pocketFallAcceleration: number;
   readonly maxTipOffsetRatio: number;

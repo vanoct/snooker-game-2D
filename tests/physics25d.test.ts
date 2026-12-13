@@ -16,9 +16,11 @@ function stepUntilFirstCushion(
 
 describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
   it("produces clear follow-through on topspin and screw-back on backspin", () => {
+    // Straight shot into the top-middle pocket so the object ball pots cleanly without rebounding back
+    const midX = 3.569 * 0.5;
     const setupBalls = [
-      { id: 0, kind: "cue" as const, points: 0, x: 1.0, y: 0.889 },
-      { id: 1, kind: "red" as const, points: 1, x: 1.6, y: 0.889 },
+      { id: 0, kind: "cue" as const, points: 0, x: midX, y: 0.85 },
+      { id: 1, kind: "red" as const, points: 1, x: midX, y: 0.45 },
     ];
 
     const topSpinSession = createPracticeSession({
@@ -26,11 +28,12 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
       initialBalls: setupBalls,
     });
     topSpinSession.strike({
-      angleRad: 0,
-      power: 0.55,
+      angleRad: -Math.PI / 2,
+      power: 0.5,
       tipOffset: { x: 0, y: 0.85 },
     });
     const topEnd = topSpinSession.runUntilSettled();
+    const topRed = topEnd.balls.find((b) => b.id === 1)!;
     const topCue = topEnd.balls.find((b) => b.kind === "cue")!;
 
     const backSpinSession = createPracticeSession({
@@ -38,17 +41,29 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
       initialBalls: setupBalls,
     });
     backSpinSession.strike({
-      angleRad: 0,
-      power: 0.55,
+      angleRad: -Math.PI / 2,
+      power: 0.5,
       tipOffset: { x: 0, y: -0.85 },
     });
     const backEnd = backSpinSession.runUntilSettled();
+    const backRed = backEnd.balls.find((b) => b.id === 1)!;
     const backCue = backEnd.balls.find((b) => b.kind === "cue")!;
 
-    // Topspin follows clearly past the contact point (x = 1.6 - 2R ≈ 1.5475)
-    expect(topCue.x).toBeGreaterThan(1.85);
-    // Backspin pulls clearly behind the contact point
-    expect(backCue.x).toBeLessThan(1.25);
+    expect(topRed.potted).toBe(true);
+    expect(backRed.potted).toBe(true);
+    const topCuePot = topEnd.shotEvents.find((e) => e.kind === "pot" && e.ballId === 0);
+    const backCuePot = backEnd.shotEvents.find((e) => e.kind === "pot" && e.ballId === 0);
+
+    // Topspin follows clearly forward past the contact point (y ≈ 0.5025) toward/into top-middle
+    expect(
+      (topCuePot?.kind === "pot" && topCuePot.pocketId === "top-middle") ||
+        (!topCue.potted && topCue.y < 0.25),
+    ).toBe(true);
+    // Backspin pulls clearly backward behind the contact point toward/into bottom-middle
+    expect(
+      (backCuePot?.kind === "pot" && backCuePot.pocketId === "bottom-middle") ||
+        (!backCue.potted && backCue.y > 0.8),
+    ).toBe(true);
 
     // Quaternion updates from identity and remains unit length
     const quatNorm = Math.hypot(
@@ -214,5 +229,34 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
     expect(finalCue.potted).toBe(false);
     // Cue ball must rebound off the top/side cushions and travel back past the mid-table blue spot
     expect(finalCue.x).toBeLessThan(start.table.width * 0.5);
+  });
+
+  it("rebounds cleanly off a cushion without artificial reverse-spin braking or sharp hook on low + right side", () => {
+    const session = createPracticeSession({
+      seed: 10,
+      initialBalls: [{ id: 0, kind: "cue" as const, points: 0, x: 1.2, y: 0.8 }],
+    });
+
+    // Strike straight into the top cushion with low + right side spin
+    session.strike({
+      angleRad: -Math.PI / 2,
+      power: 0.75,
+      tipOffset: { x: 0.65, y: -0.65 },
+    });
+
+    const vAtRebound = stepUntilFirstCushion(session);
+    const angleAtRebound = Math.atan2(vAtRebound.vy, vAtRebound.vx);
+    const speedAtRebound = Math.hypot(vAtRebound.vx, vAtRebound.vy);
+
+    // Advance 0.35s after leaving the cushion (before hitting another rail)
+    const afterRebound = session.step(0.35);
+    const cueLater = afterRebound.balls[0];
+    const angleLater = Math.atan2(cueLater.vy, cueLater.vx);
+    const speedLater = Math.hypot(cueLater.vx, cueLater.vy);
+
+    // Heading must stay smooth (no weird sideways J-hook) and retain healthy rolling speed
+    const headingDriftRad = Math.abs(angleLater - angleAtRebound);
+    expect(headingDriftRad).toBeLessThan(0.15);
+    expect(speedLater).toBeGreaterThan(speedAtRebound * 0.7);
   });
 });
