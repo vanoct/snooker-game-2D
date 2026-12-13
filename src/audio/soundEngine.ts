@@ -28,9 +28,10 @@ interface NoiseBurstSpec {
   readonly peakGain: number;
   readonly attack: number;
   readonly decay: number;
+  readonly offsetSeconds?: number;
 }
 
-function createNoiseBuffer(ctx: AudioContext, durationSeconds = 0.25): AudioBuffer {
+function createNoiseBuffer(ctx: AudioContext, durationSeconds = 0.35): AudioBuffer {
   const length = Math.max(1, Math.floor(ctx.sampleRate * durationSeconds));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
@@ -93,7 +94,12 @@ function playNoiseBurst(
   source.connect(filter);
   filter.connect(gain);
   gain.connect(dest);
-  source.start(spec.startTime);
+
+  const safeOffset = Math.min(
+    Math.max(0, spec.offsetSeconds ?? 0),
+    Math.max(0, noiseBuffer.duration - spec.decay - 0.02),
+  );
+  source.start(spec.startTime, safeOffset);
   source.stop(spec.startTime + spec.decay + 0.006);
 }
 
@@ -102,9 +108,15 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
   let masterGain: GainNode | null = null;
   let compressor: DynamicsCompressorNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
+  let noiseCursor = 0;
 
   let muted = false;
   let volume = Math.min(1, Math.max(0, initialVolume));
+
+  const nextNoiseOffset = (): number => {
+    noiseCursor = (noiseCursor + 0.037) % 0.16;
+    return noiseCursor;
+  };
 
   const syncMasterGain = () => {
     if (!ctx || !masterGain) {
@@ -150,36 +162,39 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
   ) => {
     const t0 = audioCtx.currentTime + trigger.delaySeconds;
 
-    // 1. Ash shaft & cue-tip low-mid punch
+    // 1. Solid ash-wood shaft & cue-ball mass impulse ("tock")
     playToneEnvelope(audioCtx, dest, {
       type: "triangle",
       startTime: t0,
-      startFreq: 175 + trigger.brightness * 55,
-      endFreq: 78,
-      peakGain: trigger.gain * 0.48,
-      attack: 0.0015,
-      decay: 0.042,
+      startFreq: 185 + trigger.brightness * 45,
+      endFreq: 86,
+      peakGain: trigger.gain * 0.42,
+      attack: 0.0012,
+      decay: 0.028,
     });
 
-    // 2. Leather chalk tip bandpass thump
+    // 2. Dry leather-chalk tip impact body (woody mid-band, zero glassy ringing)
     playNoiseBurst(audioCtx, dest, noiseBuffer, {
       startTime: t0,
       filterType: "bandpass",
-      frequency: 950 + trigger.brightness * 1200,
-      q: 1.8,
-      peakGain: trigger.gain * 0.45,
-      attack: 0.001,
-      decay: 0.022,
+      frequency: 780 + trigger.brightness * 680,
+      q: 1.25,
+      peakGain: trigger.gain * 0.52,
+      attack: 0.0008,
+      decay: 0.014,
+      offsetSeconds: nextNoiseOffset(),
     });
 
-    // 3. Subtle crisp phenolic tip click
-    playToneEnvelope(audioCtx, dest, {
-      type: "sine",
+    // 3. Tight dry chalk/ferrule transient snap on medium-to-hard shots
+    playNoiseBurst(audioCtx, dest, noiseBuffer, {
       startTime: t0,
-      startFreq: 2800 + trigger.brightness * 650,
-      peakGain: trigger.gain * 0.16,
-      attack: 0.0008,
-      decay: 0.011,
+      filterType: "bandpass",
+      frequency: 1950 + trigger.brightness * 900,
+      q: 1.1,
+      peakGain: trigger.gain * (0.14 + trigger.brightness * 0.22),
+      attack: 0.0004,
+      decay: 0.0055,
+      offsetSeconds: nextNoiseOffset(),
     });
   };
 
@@ -189,36 +204,70 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
     trigger: Extract<SoundTrigger, { readonly kind: "ball_ball" }>,
   ) => {
     const t0 = audioCtx.currentTime + trigger.delaySeconds;
-    const decay = 0.016 + trigger.brightness * 0.018;
+    const p = trigger.pitchRatio;
+    const b = trigger.brightness;
 
-    // Phenolic resin sphere resonant partials (Aramith 1G acoustic signature)
-    const partials: readonly (readonly [number, number])[] = [
-      [2680, 0.42],
-      [4450, 0.28 * (0.45 + trigger.brightness * 0.55)],
-      [6900, 0.14 * trigger.brightness],
-    ];
+    // Real 52.5mm phenolic snooker balls (142g) produce a dry, dense, ultra-short "clack"
+    // centered in the woody/bone mid-high band (1.1-2.6 kHz) with < 9ms damping — NOT a ringing glass marble "ting".
 
-    for (const [baseFreq, weight] of partials) {
-      playToneEnvelope(audioCtx, dest, {
-        type: "sine",
-        startTime: t0,
-        startFreq: baseFreq * trigger.pitchRatio,
-        peakGain: trigger.gain * weight,
-        attack: 0.0007,
-        decay,
-      });
-    }
-
-    // Crisp transient contact crack
+    // 1. Primary dry Hertzian contact crack (broad damped mid-high noise impulse, 3.5-5.5ms)
     playNoiseBurst(audioCtx, dest, noiseBuffer, {
       startTime: t0,
       filterType: "bandpass",
-      frequency: 2600 + trigger.brightness * 3200,
-      q: 1.4,
-      peakGain: trigger.gain * 0.48,
-      attack: 0.0006,
-      decay: 0.0085,
+      frequency: (1450 + b * 1150) * p,
+      q: 0.95,
+      peakGain: trigger.gain * 0.82,
+      attack: 0.00025,
+      decay: 0.0042 + b * 0.0022,
+      offsetSeconds: nextNoiseOffset(),
     });
+
+    // 2. Phenolic resin woody core body (heavily damped 6-9ms, slight downward pitch drop kills metallic ring)
+    playToneEnvelope(audioCtx, dest, {
+      type: "triangle",
+      startTime: t0,
+      startFreq: (1180 + b * 240) * p,
+      endFreq: (960 + b * 160) * p,
+      peakGain: trigger.gain * 0.34,
+      attack: 0.0003,
+      decay: 0.0065 + b * 0.0025,
+    });
+
+    // 3. Secondary upper bone-clack harmonic (very fast 4-6ms decay, no glass sustain)
+    playToneEnvelope(audioCtx, dest, {
+      type: "sine",
+      startTime: t0,
+      startFreq: (2080 + b * 420) * p,
+      endFreq: (1820 + b * 320) * p,
+      peakGain: trigger.gain * (0.14 + b * 0.14),
+      attack: 0.00025,
+      decay: 0.0042 + b * 0.0018,
+    });
+
+    // 4. 142g ball mass / slate bed low-mid thump (grounds the sound so it feels weighty & solid)
+    playNoiseBurst(audioCtx, dest, noiseBuffer, {
+      startTime: t0,
+      filterType: "bandpass",
+      frequency: 360 + b * 180,
+      q: 1.1,
+      peakGain: trigger.gain * 0.36,
+      attack: 0.0006,
+      decay: 0.013,
+      offsetSeconds: nextNoiseOffset(),
+    });
+
+    // 5. Crisp upper transient edge only for firmer hits (dry noise, 2.8ms)
+    if (b > 0.3) {
+      playNoiseBurst(audioCtx, dest, noiseBuffer, {
+        startTime: t0,
+        filterType: "highpass",
+        frequency: 2800,
+        peakGain: trigger.gain * (b - 0.25) * 0.28,
+        attack: 0.0002,
+        decay: 0.0028,
+        offsetSeconds: nextNoiseOffset(),
+      });
+    }
   };
 
   const playCushionThud = (
@@ -229,25 +278,26 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
     const t0 = audioCtx.currentTime + trigger.delaySeconds;
     const isJaw = trigger.isJaw;
 
-    // Deep damped rubber cushion thud (slightly tighter/brighter on curved leather jaw)
+    // Deep damped vulcanized-rubber & wool cushion thud (tighter leather-backed knock on curved jaws)
     playToneEnvelope(audioCtx, dest, {
       type: "sine",
       startTime: t0,
-      startFreq: (isJaw ? 185 : 112) + trigger.brightness * (isJaw ? 55 : 28),
-      endFreq: isJaw ? 92 : 50,
-      peakGain: trigger.gain * 0.56,
-      attack: 0.0025,
-      decay: isJaw ? 0.044 : 0.062,
+      startFreq: (isJaw ? 152 : 98) + trigger.brightness * (isJaw ? 38 : 22),
+      endFreq: isJaw ? 74 : 44,
+      peakGain: trigger.gain * 0.58,
+      attack: 0.0022,
+      decay: isJaw ? 0.038 : 0.056,
     });
 
-    // Muted baize & rubber impact puff
+    // Thick muffled baize & rubber compression puff
     playNoiseBurst(audioCtx, dest, noiseBuffer, {
       startTime: t0,
       filterType: "lowpass",
-      frequency: (isJaw ? 720 : 340) + trigger.brightness * 360,
-      peakGain: trigger.gain * 0.28,
+      frequency: (isJaw ? 560 : 280) + trigger.brightness * 260,
+      peakGain: trigger.gain * 0.34,
       attack: 0.002,
-      decay: 0.045,
+      decay: isJaw ? 0.03 : 0.042,
+      offsetSeconds: nextNoiseOffset(),
     });
   };
 
@@ -258,40 +308,52 @@ export function createSnookerSoundEngine(initialVolume = 0.75): SnookerSoundEngi
   ) => {
     const t0 = audioCtx.currentTime + trigger.delaySeconds;
 
-    // Two-stage authentic pocket drop: leather throat knock -> descending ball-rail settle taps
+    // Authentic snooker pocket: muffled leather fall -> hollow drop into cotton net & rail
     const taps: readonly {
       readonly offset: number;
       readonly f0: number;
       readonly f1: number;
+      readonly noiseFreq: number;
       readonly amp: number;
       readonly dur: number;
     }[] = [
-      { offset: 0, f0: 245 + trigger.speedRatio * 60, f1: 125, amp: 0.46, dur: 0.045 },
-      { offset: 0.072, f0: 185, f1: 105, amp: 0.3, dur: 0.05 },
-      { offset: 0.148, f0: 150, f1: 88, amp: 0.2, dur: 0.055 },
+      { offset: 0, f0: 155 + trigger.speedRatio * 35, f1: 78, noiseFreq: 420, amp: 0.44, dur: 0.034 },
+      { offset: 0.082, f0: 118, f1: 66, noiseFreq: 310, amp: 0.32, dur: 0.04 },
+      { offset: 0.168, f0: 96, f1: 58, noiseFreq: 250, amp: 0.2, dur: 0.044 },
     ];
 
     for (const tap of taps) {
+      const start = t0 + tap.offset;
       playToneEnvelope(audioCtx, dest, {
-        type: "triangle",
-        startTime: t0 + tap.offset,
+        type: "sine",
+        startTime: start,
         startFreq: tap.f0,
         endFreq: tap.f1,
         peakGain: trigger.gain * tap.amp,
-        attack: 0.003,
+        attack: 0.0025,
         decay: tap.dur,
+      });
+      playNoiseBurst(audioCtx, dest, noiseBuffer, {
+        startTime: start,
+        filterType: "lowpass",
+        frequency: tap.noiseFreq,
+        peakGain: trigger.gain * tap.amp * 0.65,
+        attack: 0.002,
+        decay: tap.dur * 1.15,
+        offsetSeconds: nextNoiseOffset(),
       });
     }
 
-    // Soft pocket net/leather rustle
+    // Soft woven cotton pocket net rustle
     playNoiseBurst(audioCtx, dest, noiseBuffer, {
-      startTime: t0,
+      startTime: t0 + 0.015,
       filterType: "bandpass",
-      frequency: 520,
-      q: 0.9,
-      peakGain: trigger.gain * 0.24,
-      attack: 0.01,
-      decay: 0.14,
+      frequency: 460,
+      q: 0.85,
+      peakGain: trigger.gain * 0.22,
+      attack: 0.012,
+      decay: 0.12,
+      offsetSeconds: nextNoiseOffset(),
     });
   };
 
