@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.vite/
 .scratch/
 *.local
 .DS_Store

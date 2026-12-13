@@ -195,4 +195,24 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
     const end = session.runUntilSettled();
     expect(end.shotEvents.some((e) => e.kind === "cushion" && e.impulse > 0)).toBe(true);
   });
+
+  it("carries an 80% safety break off the edge of the red pack back past the table centerline", () => {
+    const session = createPracticeSession({ seed: 20260101 });
+    const start = session.getSnapshot();
+    const cue = start.balls.find((b) => b.kind === "cue")!;
+    // Authentic quarter-ball safety break clip off the corner red (center-to-center contact distance is 2R)
+    const cornerRed = start.balls.find((b) => b.id === 15)!;
+    const clipAngle = Math.atan2(
+      cornerRed.y + start.table.ballRadius * 1.5 - cue.y,
+      cornerRed.x - cue.x,
+    );
+
+    session.strike({ angleRad: clipAngle, power: 0.8 });
+    const end = session.runUntilSettled();
+    const finalCue = end.balls.find((b) => b.kind === "cue")!;
+
+    expect(finalCue.potted).toBe(false);
+    // Cue ball must rebound off the top/side cushions and travel back past the mid-table blue spot
+    expect(finalCue.x).toBeLessThan(start.table.width * 0.5);
+  });
 });

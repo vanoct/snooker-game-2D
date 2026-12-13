@@ -42,7 +42,7 @@ function drawClothGrain(
   ctx.rect(left, top, width, height);
   ctx.clip();
 
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.018)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.016)";
   ctx.lineWidth = 1;
   for (let y = top; y < top + height; y += 3) {
     ctx.beginPath();
@@ -70,6 +70,246 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function drawWoodRailGrain(
+  ctx: CanvasRenderingContext2D,
+  frameX: number,
+  frameY: number,
+  frameW: number,
+  frameH: number,
+  cornerRadius: number,
+  innerX: number,
+  innerY: number,
+  innerW: number,
+  innerH: number,
+): void {
+  ctx.save();
+  drawRoundedRectPath(ctx, frameX, frameY, frameW, frameH, cornerRadius);
+  ctx.rect(innerX + innerW, innerY, -innerW, innerH);
+  ctx.clip("evenodd");
+
+  // Rich warm walnut / mahogany wood base gradient
+  const woodGrad = ctx.createLinearGradient(frameX, frameY, frameX, frameY + frameH);
+  woodGrad.addColorStop(0, "#7c3f22");
+  woodGrad.addColorStop(0.18, "#642f17");
+  woodGrad.addColorStop(0.5, "#552712");
+  woodGrad.addColorStop(0.82, "#4a200e");
+  woodGrad.addColorStop(1, "#381609");
+  ctx.fillStyle = woodGrad;
+  ctx.fillRect(frameX, frameY, frameW, frameH);
+
+  // Subtle horizontal & vertical wood grain streaks
+  ctx.strokeStyle = "rgba(26, 9, 3, 0.24)";
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 18; i++) {
+    const t = i / 18;
+    const yTop = frameY + t * (innerY - frameY);
+    ctx.beginPath();
+    ctx.moveTo(frameX, yTop);
+    ctx.bezierCurveTo(
+      frameX + frameW * 0.33,
+      yTop + Math.sin(i * 1.7) * 3,
+      frameX + frameW * 0.66,
+      yTop - Math.cos(i * 1.3) * 3,
+      frameX + frameW,
+      yTop,
+    );
+    ctx.stroke();
+
+    const yBot = innerY + innerH + t * (frameY + frameH - (innerY + innerH));
+    ctx.beginPath();
+    ctx.moveTo(frameX, yBot);
+    ctx.bezierCurveTo(
+      frameX + frameW * 0.35,
+      yBot - Math.sin(i * 1.5) * 3,
+      frameX + frameW * 0.7,
+      yBot + Math.cos(i * 1.9) * 3,
+      frameX + frameW,
+      yBot,
+    );
+    ctx.stroke();
+  }
+
+  // Highlight streaks along rail bevel
+  ctx.strokeStyle = "rgba(255, 206, 158, 0.14)";
+  ctx.lineWidth = 2;
+  drawRoundedRectPath(
+    ctx,
+    frameX + 3,
+    frameY + 3,
+    frameW - 6,
+    frameH - 6,
+    Math.max(4, cornerRadius - 2),
+  );
+  ctx.stroke();
+
+  // Inner dark lip between wood rail and baize cushion
+  ctx.strokeStyle = "rgba(18, 7, 3, 0.65)";
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(innerX, innerY, innerW, innerH);
+
+  ctx.restore();
+}
+
+/**
+ * Draws one seamless sculpted cushion rail whose rounded jaw ends follow the exact
+ * physical PocketJaw arcs without any exposed circle outlines.
+ */
+function buildSculptedCushionPath(
+  ctx: CanvasRenderingContext2D,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  nx: number,
+  ny: number,
+  jawARadius: number,
+  jawBRadius: number,
+  cushionDepth: number,
+): void {
+  // Unit tangent along A -> B
+  const len = Math.hypot(bx - ax, by - ay);
+  const tx = (bx - ax) / len;
+  const ty = (by - ay) / len;
+  // Outward normal pointing into the cushion body (away from cloth)
+  const ox = -nx;
+  const oy = -ny;
+
+  // Center of jaw circle A sits outward from A by jawARadius
+  const jAx = ax + ox * jawARadius;
+  const jAy = ay + oy * jawARadius;
+  // Center of jaw circle B sits outward from B by jawBRadius
+  const jBx = bx + ox * jawBRadius;
+  const jBy = by + oy * jawBRadius;
+
+  // Angle from jaw center to tangent point on cushion nose (direction = inward normal n)
+  const angleToNose = Math.atan2(ny, nx);
+  // Determine sweep angle along each jaw arc until it reaches cushionDepth (capped cleanly at 78 deg)
+  const sweepA = Math.min(
+    Math.acos(Math.max(-1, Math.min(1, 1 - cushionDepth / jawARadius))),
+    (78 * Math.PI) / 180,
+  );
+  const sweepB = Math.min(
+    Math.acos(Math.max(-1, Math.min(1, 1 - cushionDepth / jawBRadius))),
+    (78 * Math.PI) / 180,
+  );
+
+  // Check handedness of (t, o) to know whether curving from nose toward pocket is CW or CCW
+  // At end B we curve outward in +t direction; at end A we curve outward in -t direction.
+  const crossNO = nx * ty - ny * tx;
+  const ccwB = crossNO < 0;
+  const endAngleB = ccwB ? angleToNose - sweepB : angleToNose + sweepB;
+  const ccwA = !ccwB;
+  const startAngleA = ccwA ? angleToNose - sweepA : angleToNose + sweepA;
+
+  const outerEndBx = jBx + Math.cos(endAngleB) * jawBRadius;
+  const outerEndBy = jBy + Math.sin(endAngleB) * jawBRadius;
+  const outerEndAx = jAx + Math.cos(startAngleA) * jawARadius;
+  const outerEndAy = jAy + Math.sin(startAngleA) * jawARadius;
+
+  // Back rail line at distance cushionDepth behind the cushion face
+  const backBx = outerEndBx + ox * Math.max(0, cushionDepth - (outerEndBx - bx) * ox - (outerEndBy - by) * oy);
+  const backBy = outerEndBy + oy * Math.max(0, cushionDepth - (outerEndBx - bx) * ox - (outerEndBy - by) * oy);
+  const backAx = outerEndAx + ox * Math.max(0, cushionDepth - (outerEndAx - ax) * ox - (outerEndAy - ay) * oy);
+  const backAy = outerEndAy + oy * Math.max(0, cushionDepth - (outerEndAx - ax) * ox - (outerEndAy - ay) * oy);
+
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(bx, by);
+  ctx.arc(jBx, jBy, jawBRadius, angleToNose, endAngleB, ccwB);
+  ctx.lineTo(backBx, backBy);
+  ctx.lineTo(backAx, backAy);
+  ctx.lineTo(outerEndAx, outerEndAy);
+  ctx.arc(jAx, jAy, jawARadius, startAngleA, angleToNose, !ccwA);
+  ctx.closePath();
+}
+
+function drawBrassPocketCastings(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  frameX: number,
+  frameY: number,
+  frameW: number,
+  frameH: number,
+  cornerRadius: number,
+): void {
+  const plateSpan = vp.railThickness * 1.42;
+  const midPlateHalfW = vp.railThickness * 0.85;
+  const railT = vp.railThickness;
+
+  const makeBrassGradient = (x0: number, y0: number, x1: number, y1: number) => {
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, "#f0dca0");
+    g.addColorStop(0.35, "#cfa964");
+    g.addColorStop(0.7, "#a67d3b");
+    g.addColorStop(1, "#7c5822");
+    return g;
+  };
+
+  // Clip brass castings cleanly to the outer rounded table frame
+  ctx.save();
+  drawRoundedRectPath(ctx, frameX, frameY, frameW, frameH, cornerRadius);
+  ctx.clip();
+
+  // 4 Corner L-plates hugging the mahogany frame corners (Poolians-style clean brass corner castings)
+  const corners = [
+    { x: frameX, y: frameY, sx: 1, sy: 1 },
+    { x: frameX + frameW, y: frameY, sx: -1, sy: 1 },
+    { x: frameX, y: frameY + frameH, sx: 1, sy: -1 },
+    { x: frameX + frameW, y: frameY + frameH, sx: -1, sy: -1 },
+  ];
+
+  for (const c of corners) {
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.scale(c.sx, c.sy);
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(plateSpan, 0);
+    ctx.lineTo(plateSpan - railT * 0.14, railT * 1.04);
+    ctx.quadraticCurveTo(railT * 0.92, railT * 0.92, railT * 1.04, plateSpan - railT * 0.14);
+    ctx.lineTo(0, plateSpan);
+    ctx.closePath();
+
+    ctx.fillStyle = makeBrassGradient(0, 0, plateSpan, plateSpan);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(42, 24, 6, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // 2 Middle pocket brass saddle plates on top & bottom rails
+  const midX = frameX + frameW * 0.5;
+  const middlePlates = [
+    { y: frameY, sy: 1 },
+    { y: frameY + frameH, sy: -1 },
+  ];
+  for (const mp of middlePlates) {
+    ctx.save();
+    ctx.translate(midX, mp.y);
+    ctx.scale(1, mp.sy);
+
+    ctx.beginPath();
+    ctx.moveTo(-midPlateHalfW, 0);
+    ctx.lineTo(midPlateHalfW, 0);
+    ctx.lineTo(midPlateHalfW * 0.84, railT * 1.02);
+    ctx.lineTo(-midPlateHalfW * 0.84, railT * 1.02);
+    ctx.closePath();
+
+    ctx.fillStyle = makeBrassGradient(-midPlateHalfW, 0, midPlateHalfW, railT);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(42, 24, 6, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 export function createStaticTableCanvas(
   vp: TableViewport,
   table: TableDimensions,
@@ -91,138 +331,173 @@ export function createStaticTableCanvas(
   const frameY = vp.playTop - outerPad;
   const frameW = vp.playWidth + outerPad * 2;
   const frameH = vp.playHeight + outerPad * 2;
-  const cornerRadius = vp.railThickness * 0.55;
+  const cornerRadius = vp.railThickness * 0.62;
 
-  // Ambient drop shadow beneath mahogany wooden frame
-  ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.62)";
-  ctx.shadowBlur = 32;
-  ctx.shadowOffsetY = 12;
-  const woodGrad = ctx.createLinearGradient(frameX, frameY, frameX, frameY + frameH);
-  woodGrad.addColorStop(0, "#5c2c16");
-  woodGrad.addColorStop(0.5, "#421e0f");
-  woodGrad.addColorStop(1, "#2a1208");
-  drawRoundedRectPath(ctx, frameX, frameY, frameW, frameH, cornerRadius);
-  ctx.fillStyle = woodGrad;
-  ctx.fill();
-  ctx.restore();
-
-  // Subtle wood bevel highlight
-  drawRoundedRectPath(ctx, frameX + 1.5, frameY + 1.5, frameW - 3, frameH - 3, cornerRadius);
-  ctx.strokeStyle = "rgba(255, 214, 165, 0.18)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // Cushion bed background (visible inside pocket throats & cushion strips)
   const cushionX = vp.playLeft - vp.cushionThickness;
   const cushionY = vp.playTop - vp.cushionThickness;
   const cushionW = vp.playWidth + vp.cushionThickness * 2;
   const cushionH = vp.playHeight + vp.cushionThickness * 2;
-  ctx.fillStyle = "#083a24";
-  ctx.fillRect(cushionX, cushionY, cushionW, cushionH);
 
-  // Inner playing cloth with overhead tournament lighting
+  // 1. Ambient drop shadow behind the entire snooker table
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.7)";
+  ctx.shadowBlur = 36;
+  ctx.shadowOffsetY = 14;
+  drawRoundedRectPath(ctx, frameX, frameY, frameW, frameH, cornerRadius);
+  ctx.fillStyle = "#3a190a";
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Playing baize cloth extending cleanly into all 6 pocket mouths
   const clothGrad = ctx.createRadialGradient(
     vp.playLeft + vp.playWidth * 0.5,
     vp.playTop + vp.playHeight * 0.5,
-    vp.playHeight * 0.1,
+    vp.playHeight * 0.12,
     vp.playLeft + vp.playWidth * 0.5,
     vp.playTop + vp.playHeight * 0.5,
-    vp.playWidth * 0.68,
+    vp.playWidth * 0.72,
   );
-  clothGrad.addColorStop(0, "#15804f");
-  clothGrad.addColorStop(0.72, "#106b42");
-  clothGrad.addColorStop(1, "#0b5433");
+  clothGrad.addColorStop(0, "#1c8a52");
+  clothGrad.addColorStop(0.68, "#167646");
+  clothGrad.addColorStop(1, "#0f5e36");
   ctx.fillStyle = clothGrad;
-  ctx.fillRect(vp.playLeft, vp.playTop, vp.playWidth, vp.playHeight);
-  drawClothGrain(ctx, vp.playLeft, vp.playTop, vp.playWidth, vp.playHeight);
+  ctx.fillRect(cushionX, cushionY, cushionW, cushionH);
+  drawClothGrain(ctx, cushionX, cushionY, cushionW, cushionH);
 
-  // Draw the 6 cushion nose strips + 12 curved pocket jaws (clipped to cushion outer boundary)
+  // Subtle dark slate-fall shading inside each pocket mouth beneath the cushions
+  for (const pocket of geometry.pockets) {
+    const p = worldToCanvas(pocket.x, pocket.y, vp);
+    const shadeR = pocket.dropRadius * 1.45 * vp.scale;
+    const fallShade = ctx.createRadialGradient(p.x, p.y, shadeR * 0.25, p.x, p.y, shadeR);
+    fallShade.addColorStop(0, "rgba(2, 6, 4, 0.92)");
+    fallShade.addColorStop(0.65, "rgba(4, 18, 11, 0.45)");
+    fallShade.addColorStop(1, "rgba(4, 18, 11, 0)");
+    ctx.fillStyle = fallShade;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, shadeR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 3. Six seamless sculpted cushions with smooth rounded snooker jaws and cloth drop shadow
+  const rCornerPx = table.cornerJawRadius * vp.scale;
+  const rMidPx = table.middleJawRadius * vp.scale;
+
+  // Segment jaw radii pairs matching buildTableGeometry segment order:
+  // [top-left, top-right, bottom-left, bottom-right, left, right]
+  const segmentJawPairs: readonly (readonly [number, number])[] = [
+    [rCornerPx, rMidPx],
+    [rMidPx, rCornerPx],
+    [rCornerPx, rMidPx],
+    [rMidPx, rCornerPx],
+    [rCornerPx, rCornerPx],
+    [rCornerPx, rCornerPx],
+  ];
+
   ctx.save();
   ctx.beginPath();
   ctx.rect(cushionX, cushionY, cushionW, cushionH);
   ctx.clip();
 
-  // Raised cushion strips along the 6 straight segments
-  const ct = vp.cushionThickness;
-  ctx.fillStyle = "#0b5535";
-  for (const seg of geometry.segments) {
+  geometry.segments.forEach((seg, idx) => {
     const a = worldToCanvas(seg.ax, seg.ay, vp);
     const b = worldToCanvas(seg.bx, seg.by, vp);
-    const outX = -seg.nx * ct;
-    const outY = -seg.ny * ct;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.lineTo(b.x + outX, b.y + outY);
-    ctx.lineTo(a.x + outX, a.y + outY);
-    ctx.closePath();
-    ctx.fill();
-  }
+    const [jawA, jawB] = segmentJawPairs[idx];
 
-  // 12 exact circular curved pocket jaws tangent to the straight cushions
-  for (const jaw of geometry.jaws) {
-    const center = worldToCanvas(jaw.x, jaw.y, vp);
-    const rPx = jaw.radius * vp.scale;
-    ctx.beginPath();
-    ctx.arc(center.x, center.y, rPx, 0, Math.PI * 2);
-    ctx.fillStyle = "#0b5535";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.42)";
-    ctx.lineWidth = Math.max(1.2, vp.scale * 0.004);
-    ctx.stroke();
-  }
+    buildSculptedCushionPath(
+      ctx,
+      a.x,
+      a.y,
+      b.x,
+      b.y,
+      seg.nx,
+      seg.ny,
+      jawA,
+      jawB,
+      vp.cushionThickness,
+    );
 
-  // Crisp inner edge shadow along the 6 straight cushion faces
-  ctx.strokeStyle = "rgba(0, 0, 0, 0.42)";
-  ctx.lineWidth = Math.max(1.5, vp.scale * 0.006);
-  for (const seg of geometry.segments) {
-    const a = worldToCanvas(seg.ax, seg.ay, vp);
-    const b = worldToCanvas(seg.bx, seg.by, vp);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
+    // Directional 3D cushion slope shading (darker near rail, brighter ridge, crisp nose edge)
+    const grad = ctx.createLinearGradient(
+      a.x - seg.nx * vp.cushionThickness,
+      a.y - seg.ny * vp.cushionThickness,
+      a.x,
+      a.y,
+    );
+    grad.addColorStop(0, "#093c22");
+    grad.addColorStop(0.45, "#11663b");
+    grad.addColorStop(0.85, "#19804b");
+    grad.addColorStop(1, "#0d4c2b");
+
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+    ctx.shadowBlur = Math.max(4, vp.scale * 0.018);
+    ctx.shadowOffsetX = seg.nx * Math.max(1.5, vp.scale * 0.006);
+    ctx.shadowOffsetY = seg.ny * Math.max(1.5, vp.scale * 0.006);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle crisp nose highlight
+    ctx.strokeStyle = "rgba(180, 255, 210, 0.16)";
+    ctx.lineWidth = 1;
     ctx.stroke();
-  }
+  });
   ctx.restore();
 
-  // 6 brass pocket plates & dark pocket drop wells aligned to exact pocket geometry
+  // 4. Outer mahogany wood-grain rail frame
+  drawWoodRailGrain(
+    ctx,
+    frameX,
+    frameY,
+    frameW,
+    frameH,
+    cornerRadius,
+    cushionX,
+    cushionY,
+    cushionW,
+    cushionH,
+  );
+
+  // 5. Integrated brushed-brass corner & middle pocket castings
+  drawBrassPocketCastings(ctx, vp, frameX, frameY, frameW, frameH, cornerRadius);
+
+  // 6. Deep shadowed pocket openings nested cleanly inside the brass castings & curved jaws
   for (const pocket of geometry.pockets) {
     const p = worldToCanvas(pocket.x, pocket.y, vp);
-    const visualR = pocket.visualRadius * vp.scale;
+    const wellR = pocket.visualRadius * 1.06 * vp.scale;
 
+    // Dark leather pocket rim
     ctx.beginPath();
-    ctx.arc(p.x, p.y, visualR * 1.24, 0, Math.PI * 2);
-    const brassGrad = ctx.createLinearGradient(
-      p.x - visualR,
-      p.y - visualR,
-      p.x + visualR,
-      p.y + visualR,
-    );
-    brassGrad.addColorStop(0, "#e3c575");
-    brassGrad.addColorStop(0.5, "#b38736");
-    brassGrad.addColorStop(1, "#6f4f18");
-    ctx.fillStyle = brassGrad;
+    ctx.arc(p.x, p.y, wellR * 1.08, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(24, 15, 8, 0.9)";
     ctx.fill();
 
+    // Deep pocket cavity with soft 3D inner shadow
     ctx.beginPath();
-    ctx.arc(p.x, p.y, visualR, 0, Math.PI * 2);
-    const wellGrad = ctx.createRadialGradient(p.x, p.y, visualR * 0.15, p.x, p.y, visualR);
-    wellGrad.addColorStop(0, "#030504");
-    wellGrad.addColorStop(0.8, "#0a100d");
-    wellGrad.addColorStop(1, "#18211d");
+    ctx.arc(p.x, p.y, wellR, 0, Math.PI * 2);
+    const wellGrad = ctx.createRadialGradient(
+      p.x + wellR * 0.12,
+      p.y + wellR * 0.12,
+      wellR * 0.1,
+      p.x,
+      p.y,
+      wellR,
+    );
+    wellGrad.addColorStop(0, "#050706");
+    wellGrad.addColorStop(0.75, "#101311");
+    wellGrad.addColorStop(1, "#261c14");
     ctx.fillStyle = wellGrad;
     ctx.fill();
   }
 
-  // Baulk line & D-Zone markings
+  // 7. Baulk line, D-Zone & official spots
   const baulkX = vp.playLeft + table.baulkLineX * vp.scale;
   const centerY = vp.playTop + table.height * 0.5 * vp.scale;
   const dRadiusPx = table.dZoneRadius * vp.scale;
 
   ctx.save();
-  ctx.strokeStyle = "rgba(241, 248, 243, 0.72)";
-  ctx.lineWidth = Math.max(1, vp.scale * 0.004);
+  ctx.strokeStyle = "rgba(241, 248, 243, 0.58)";
+  ctx.lineWidth = Math.max(1, vp.scale * 0.0038);
 
   ctx.beginPath();
   ctx.moveTo(baulkX, vp.playTop);
@@ -233,14 +508,13 @@ export function createStaticTableCanvas(
   ctx.arc(baulkX, centerY, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
   ctx.stroke();
 
-  // Official spot markers (derived from shared core spot geometry)
   const spots = getTableSpots(table);
   const spotList = [spots.brown, spots.blue, spots.pink, spots.black];
-  ctx.fillStyle = "rgba(241, 248, 243, 0.65)";
+  ctx.fillStyle = "rgba(241, 248, 243, 0.58)";
   for (const spot of spotList) {
     const pos = worldToCanvas(spot.x, spot.y, vp);
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, Math.max(1.8, vp.scale * 0.006), 0, Math.PI * 2);
+    ctx.arc(pos.x, pos.y, Math.max(1.8, vp.scale * 0.0055), 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -269,7 +543,7 @@ function drawProCupCueDots(
       continue;
     }
 
-    const visibility = -rotated.z; // (0, 1]
+    const visibility = -rotated.z;
     const dotX = cx + rotated.x * radiusPx;
     const dotY = cy + rotated.y * radiusPx;
     const radialAngle = Math.atan2(rotated.y, rotated.x);
@@ -349,7 +623,6 @@ function drawCueAndAim(
   const dirX = Math.cos(aim.angleRad);
   const dirY = Math.sin(aim.angleRad);
 
-  // Subtle aiming direction line (highlighted in warm gold when direction is locked)
   const guideLength = vp.playWidth * 0.28;
   ctx.save();
   ctx.setLineDash(aim.isLocked ? [8, 4] : [6, 6]);
@@ -363,7 +636,6 @@ function drawCueAndAim(
   ctx.stroke();
   ctx.restore();
 
-  // Cue stick pulling back proportionally to selected power once direction is locked
   const visualPower = aim.isLocked ? aim.power : 0;
   const pullbackPx = visualPower * Math.min(vp.playWidth * 0.12, 110);
   const tipDistancePx = radiusPx + 10 + pullbackPx;
@@ -373,7 +645,6 @@ function drawCueAndAim(
   ctx.translate(origin.x, origin.y);
   ctx.rotate(aim.angleRad + Math.PI);
 
-  // Cue shadow
   ctx.beginPath();
   ctx.moveTo(tipDistancePx, 2);
   ctx.lineTo(tipDistancePx + cueLength, 4.5);
@@ -382,7 +653,6 @@ function drawCueAndAim(
   ctx.lineCap = "round";
   ctx.stroke();
 
-  // Leather tip + brass ferrule
   ctx.beginPath();
   ctx.moveTo(tipDistancePx, 0);
   ctx.lineTo(tipDistancePx + 4, 0);
@@ -397,7 +667,6 @@ function drawCueAndAim(
   ctx.lineWidth = 3.4;
   ctx.stroke();
 
-  // Ash wood shaft
   ctx.beginPath();
   ctx.moveTo(tipDistancePx + 10, 0);
   ctx.lineTo(tipDistancePx + cueLength * 0.68, 0);
@@ -405,7 +674,6 @@ function drawCueAndAim(
   ctx.lineWidth = 4.2;
   ctx.stroke();
 
-  // Ebony butt
   ctx.beginPath();
   ctx.moveTo(tipDistancePx + cueLength * 0.68, 0);
   ctx.lineTo(tipDistancePx + cueLength, 0);

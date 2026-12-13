@@ -428,19 +428,20 @@ function resolveBoundaryBounce(
 
   const jn = (1 + e) * impactSpeed;
 
-  // Cushion contact point relative to ball center is r_c = -r * n
-  // Tangential surface velocity along t: v_surf_t = v·t - r * omegaZ
+  // Plain rail tangential drag on glancing contact (small on Strachan baize cushions)
   const vt = ball.vx * tx + ball.vy * ty;
-  const vSurfT = vt - r * ball.omegaZ;
+  const maxDrag = physics.cushionTangentialDrag * jn * 1.5;
+  const jtDrag = Math.max(-maxDrag, Math.min(maxDrag, -physics.cushionTangentialDrag * vt));
 
-  // Effective tangential inverse mass for solid sphere against immovable rail is 1 + 5/2 = 7/2
-  const jtStick = -(2 / 7) * vSurfT;
-  const maxJt = physics.cushionFriction * jn;
-  const jt = Math.max(-maxJt, Math.min(maxJt, jtStick));
+  // Side-spin (omegaZ) cushion grip: contact velocity along t from spin is -r * omegaZ,
+  // so cushion grip applies impulse opposing it (+r * omegaZ along t).
+  const maxSpinJt = physics.cushionFriction * jn;
+  const jtSpin = Math.max(-maxSpinJt, Math.min(maxSpinJt, (2 / 7) * (r * ball.omegaZ)));
 
+  const jt = jtDrag + jtSpin;
   ball.vx += jn * nx + jt * tx;
   ball.vy += jn * ny + jt * ty;
-  ball.omegaZ -= (2.5 * jt) / r;
+  ball.omegaZ -= (2.5 * jtSpin) / r;
 
   // Damping of normal rolling spin on high-nose cushion compression
   const rollNormalDot = ball.omegaX * tx + ball.omegaY * ty;
