@@ -461,6 +461,8 @@ function resolveBoundaryBounce(
     isJaw,
     x: ball.x - nx * r,
     y: ball.y - ny * r,
+    nx,
+    ny,
   });
 }
 

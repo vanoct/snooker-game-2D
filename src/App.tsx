@@ -6,6 +6,7 @@ import { canvasToWorld, computeTableViewport, type TableViewport } from "./rende
 import {
   type AimVisualState,
   type CueBallStyle,
+  type CushionImpactVisual,
   createStaticTableCanvas,
   renderTableFrame,
 } from "./renderer/tableRenderer";
@@ -14,6 +15,7 @@ const INITIAL_RACK_SEED = 20260101;
 const DEFAULT_POWER_RATIO = 0.45;
 const MIN_STRIKE_POWER = 0.01;
 const MAX_FRAME_DT_SECONDS = 0.05;
+const CUSHION_IMPACT_DURATION_MS = 95;
 
 export function App() {
   const sessionRef = useRef<PracticeSession | null>(null);
@@ -25,6 +27,7 @@ export function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<TableViewport | null>(null);
   const staticTableRef = useRef<HTMLCanvasElement | null>(null);
+  const cushionImpactsRef = useRef<CushionImpactVisual[]>([]);
 
   const aimRef = useRef<AimVisualState>({
     angleRad: 0,
@@ -122,9 +125,43 @@ export function App() {
         const snapshot = session.step(dt);
         syncUiFromSnapshot(session);
 
+        // Collect cushion impact visuals directly from core physics impulse events
+        for (const ev of snapshot.recentEvents) {
+          if (ev.kind === "cushion" && ev.impulse > 0.02) {
+            const hitBall = snapshot.balls.find((b) => b.id === ev.ballId);
+            if (hitBall) {
+              cushionImpactsRef.current.push({
+                ballId: ev.ballId,
+                ballKind: hitBall.kind,
+                contactX: ev.x,
+                contactY: ev.y,
+                nx: ev.nx,
+                ny: ev.ny,
+                intensity: Math.min(1, ev.impulse / 0.85),
+                createdAtMs: now,
+                durationMs: CUSHION_IMPACT_DURATION_MS,
+              });
+            }
+          }
+        }
+        if (cushionImpactsRef.current.length > 0) {
+          cushionImpactsRef.current = cushionImpactsRef.current.filter(
+            (imp) => now - imp.createdAtMs < imp.durationMs,
+          );
+        }
+
         const ctx = canvas.getContext("2d");
         if (ctx) {
-          renderTableFrame(ctx, staticTable, vp, snapshot, aimRef.current, cueBallStyleRef.current);
+          renderTableFrame(
+            ctx,
+            staticTable,
+            vp,
+            snapshot,
+            aimRef.current,
+            cueBallStyleRef.current,
+            cushionImpactsRef.current,
+            now,
+          );
         }
       }
 
@@ -266,6 +303,7 @@ export function App() {
     };
     setIsAngleLocked(false);
     setTipOffset({ x: 0, y: 0 });
+    cushionImpactsRef.current = [];
     session.resetRack();
     syncUiFromSnapshot(session);
   };

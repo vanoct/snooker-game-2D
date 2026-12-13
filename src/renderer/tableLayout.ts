@@ -13,8 +13,8 @@ export interface TableViewport {
   readonly railThickness: number;
 }
 
-const FRAME_MARGIN_METERS = 0.24;
-const CUSHION_WIDTH_METERS = 0.068;
+const FRAME_MARGIN_METERS = 0.22;
+const CUSHION_WIDTH_METERS = 0.052;
 const RAIL_WIDTH_METERS = 0.125;
 
 export function computeTableViewport(

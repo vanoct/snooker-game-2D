@@ -6,6 +6,18 @@ import { type TableViewport, worldToCanvas } from "./tableLayout";
 
 export type CueBallStyle = "classic" | "pro-cup";
 
+export interface CushionImpactVisual {
+  readonly ballId: number;
+  readonly ballKind: BallKind;
+  readonly contactX: number;
+  readonly contactY: number;
+  readonly nx: number;
+  readonly ny: number;
+  readonly intensity: number;
+  readonly createdAtMs: number;
+  readonly durationMs: number;
+}
+
 export interface AimVisualState {
   readonly angleRad: number;
   readonly power: number;
@@ -421,29 +433,37 @@ export function createStaticTableCanvas(
       vp.cushionThickness,
     );
 
-    // Directional 3D cushion slope shading (darker near rail, brighter ridge, crisp nose edge)
+    // Directional 3D cushion slope shading with crisp taut rubber nose edge
     const grad = ctx.createLinearGradient(
       a.x - seg.nx * vp.cushionThickness,
       a.y - seg.ny * vp.cushionThickness,
       a.x,
       a.y,
     );
-    grad.addColorStop(0, "#093c22");
-    grad.addColorStop(0.45, "#11663b");
-    grad.addColorStop(0.85, "#19804b");
-    grad.addColorStop(1, "#0d4c2b");
+    grad.addColorStop(0, "#08381f");
+    grad.addColorStop(0.55, "#11663b");
+    grad.addColorStop(0.9, "#1c8a51");
+    grad.addColorStop(1, "#0a3f23");
 
     ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
-    ctx.shadowBlur = Math.max(4, vp.scale * 0.018);
-    ctx.shadowOffsetX = seg.nx * Math.max(1.5, vp.scale * 0.006);
-    ctx.shadowOffsetY = seg.ny * Math.max(1.5, vp.scale * 0.006);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.48)";
+    ctx.shadowBlur = Math.max(2.5, vp.scale * 0.008);
+    ctx.shadowOffsetX = seg.nx * Math.max(1, vp.scale * 0.0035);
+    ctx.shadowOffsetY = seg.ny * Math.max(1, vp.scale * 0.0035);
     ctx.fillStyle = grad;
     ctx.fill();
     ctx.restore();
 
-    // Subtle crisp nose highlight
-    ctx.strokeStyle = "rgba(180, 255, 210, 0.16)";
+    // Crisp nose edge line directly along the exact physical collision plane
+    ctx.strokeStyle = "rgba(7, 34, 19, 0.72)";
+    ctx.lineWidth = Math.max(1, vp.scale * 0.003);
+    ctx.stroke();
+
+    // Subtle top ridge specular just behind the cushion nose
+    ctx.beginPath();
+    ctx.moveTo(a.x - seg.nx * 2, a.y - seg.ny * 2);
+    ctx.lineTo(b.x - seg.nx * 2, b.y - seg.ny * 2);
+    ctx.strokeStyle = "rgba(185, 255, 215, 0.22)";
     ctx.lineWidth = 1;
     ctx.stroke();
   });
@@ -759,6 +779,89 @@ function drawCueAndAim(
   ctx.restore();
 }
 
+function drawCushionImpacts(
+  ctx: CanvasRenderingContext2D,
+  impacts: readonly CushionImpactVisual[],
+  snapshot: SessionSnapshot,
+  radiusPx: number,
+  vp: TableViewport,
+  nowMs: number,
+): void {
+  const ballR = snapshot.table.ballRadius;
+
+  for (const impact of impacts) {
+    const age = nowMs - impact.createdAtMs;
+    if (age < 0 || age >= impact.durationMs) {
+      continue;
+    }
+
+    const life = 1 - age / impact.durationMs;
+    const hitCanvas = worldToCanvas(impact.contactX, impact.contactY, vp);
+
+    // 1. Elastic rubber cushion compression dimple right at the physical contact point
+    const tangentAngle = Math.atan2(impact.nx, -impact.ny);
+    const dimpleLen = radiusPx * (1.1 + impact.intensity * 0.75);
+    const dimpleDepth = Math.max(1.8, radiusPx * (0.16 + impact.intensity * 0.24) * life);
+
+    ctx.save();
+    ctx.translate(hitCanvas.x, hitCanvas.y);
+    ctx.rotate(tangentAngle);
+    ctx.beginPath();
+    ctx.ellipse(0, -dimpleDepth * 0.35, dimpleLen, dimpleDepth, 0, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(3, 18, 10, ${(0.55 * life * Math.min(1, 0.4 + impact.intensity)).toFixed(3)})`;
+    ctx.fill();
+    ctx.restore();
+
+    // 2. First-frame shutter-exposure bridge from exact rail tangent point to current ball position
+    // Eliminates the 60fps sub-frame "air bounce" illusion on fast cushion impacts
+    if (age <= 26) {
+      const ball = snapshot.balls.find((b) => b.id === impact.ballId && !b.potted);
+      if (ball) {
+        const tangentCenter = worldToCanvas(
+          impact.contactX + impact.nx * ballR,
+          impact.contactY + impact.ny * ballR,
+          vp,
+        );
+        const curCenter = worldToCanvas(ball.x, ball.y, vp);
+        const gapPx = Math.hypot(curCenter.x - tangentCenter.x, curCenter.y - tangentCenter.y);
+
+        if (gapPx > radiusPx * 0.25 && gapPx < radiusPx * 6) {
+          const palette = BALL_COLORS[impact.ballKind];
+          const ghostAlpha = Math.min(0.42, (1 - age / 26) * 0.38 * Math.min(1, 0.45 + impact.intensity));
+
+          // Soft motion-blur bridge between rail contact point and rebound ball position
+          ctx.save();
+          const blurGrad = ctx.createLinearGradient(
+            tangentCenter.x,
+            tangentCenter.y,
+            curCenter.x,
+            curCenter.y,
+          );
+          blurGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+          blurGrad.addColorStop(0.35, palette.base);
+          blurGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+          ctx.globalAlpha = ghostAlpha * 0.65;
+          ctx.strokeStyle = blurGrad;
+          ctx.lineWidth = radiusPx * 1.65;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(tangentCenter.x, tangentCenter.y);
+          ctx.lineTo(curCenter.x, curCenter.y);
+          ctx.stroke();
+
+          // Subtle ball contact imprint right against the cushion nose
+          ctx.globalAlpha = ghostAlpha;
+          ctx.beginPath();
+          ctx.arc(tangentCenter.x, tangentCenter.y, radiusPx * 0.96, 0, Math.PI * 2);
+          ctx.fillStyle = palette.base;
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+  }
+}
+
 export function renderTableFrame(
   ctx: CanvasRenderingContext2D,
   staticTableCanvas: HTMLCanvasElement,
@@ -766,6 +869,8 @@ export function renderTableFrame(
   snapshot: SessionSnapshot,
   aim: AimVisualState,
   cueBallStyle: CueBallStyle = "classic",
+  cushionImpacts: readonly CushionImpactVisual[] = [],
+  nowMs: number = 0,
 ): void {
   ctx.save();
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
@@ -774,6 +879,10 @@ export function renderTableFrame(
   ctx.drawImage(staticTableCanvas, 0, 0, vp.canvasWidth, vp.canvasHeight);
 
   const radiusPx = snapshot.table.ballRadius * vp.scale;
+  if (cushionImpacts.length > 0) {
+    drawCushionImpacts(ctx, cushionImpacts, snapshot, radiusPx, vp, nowMs);
+  }
+
   for (const ball of snapshot.balls) {
     drawBall(ctx, ball, radiusPx, vp, cueBallStyle);
   }

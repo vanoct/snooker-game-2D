@@ -134,6 +134,8 @@ export type PhysicsEvent =
       readonly isJaw: boolean;
       readonly x: number;
       readonly y: number;
+      readonly nx: number;
+      readonly ny: number;
     }
   | {
       readonly kind: "pot";
