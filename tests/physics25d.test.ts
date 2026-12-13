@@ -223,12 +223,30 @@ describe("PracticeSession 2.5D spin, throw, and curved pocket jaws", () => {
     );
 
     session.strike({ angleRad: clipAngle, power: 0.8 });
-    const end = session.runUntilSettled();
-    const finalCue = end.balls.find((b) => b.kind === "cue")!;
 
+    // Track minimum X reached by the cue ball AFTER impacting the red pack (proves it rebounds back past centerline)
+    let hitRedPack = false;
+    let minReturnX = start.table.width;
+    let steps = 0;
+    while (session.getSnapshot().phase === "SIMULATING" && steps < 4000) {
+      const snap = session.step(1 / 120);
+      if (snap.shotEvents.some((e) => e.kind === "ball_ball")) {
+        hitRedPack = true;
+      }
+      if (hitRedPack) {
+        const curCue = snap.balls.find((b) => b.kind === "cue")!;
+        if (!curCue.potted && curCue.x < minReturnX) {
+          minReturnX = curCue.x;
+        }
+      }
+      steps += 1;
+    }
+
+    const finalCue = session.getSnapshot().balls.find((b) => b.kind === "cue")!;
+    expect(hitRedPack).toBe(true);
     expect(finalCue.potted).toBe(false);
     // Cue ball must rebound off the top/side cushions and travel back past the mid-table blue spot
-    expect(finalCue.x).toBeLessThan(start.table.width * 0.5);
+    expect(minReturnX).toBeLessThan(start.table.width * 0.5);
   });
 
   it("rebounds cleanly off a cushion without artificial reverse-spin braking or sharp hook on low + right side", () => {

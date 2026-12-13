@@ -53,7 +53,7 @@ export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = Object.freeze({
   rollingResistance: 0.015,
   spinFriction: 0.044,
   ballBallRestitution: 0.93,
-  ballBallFriction: 0.065,
+  ballBallFriction: 0.025,
   cushionRestitution: 0.76,
   minCushionRestitution: 0.62,
   cushionSpeedLoss: 0.02,
