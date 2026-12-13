@@ -798,18 +798,34 @@ function drawCushionImpacts(
     const life = 1 - age / impact.durationMs;
     const hitCanvas = worldToCanvas(impact.contactX, impact.contactY, vp);
 
-    // 1. Elastic rubber cushion compression dimple right at the physical contact point
+    // 1. Concave elastic rubber cushion dent strictly inward into the cushion body (local +Y = -normal)
     const tangentAngle = Math.atan2(impact.nx, -impact.ny);
-    const dimpleLen = radiusPx * (1.1 + impact.intensity * 0.75);
-    const dimpleDepth = Math.max(1.8, radiusPx * (0.16 + impact.intensity * 0.24) * life);
+    const dimpleHalfLen = radiusPx * (0.95 + impact.intensity * 0.65);
+    const dimpleDepth = Math.max(1.5, radiusPx * (0.14 + impact.intensity * 0.22) * life);
 
     ctx.save();
     ctx.translate(hitCanvas.x, hitCanvas.y);
     ctx.rotate(tangentAngle);
+    // Clip strictly to the cushion interior (y >= 0) so the dent can never bulge outward onto the cloth
     ctx.beginPath();
-    ctx.ellipse(0, -dimpleDepth * 0.35, dimpleLen, dimpleDepth, 0, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(3, 18, 10, ${(0.55 * life * Math.min(1, 0.4 + impact.intensity)).toFixed(3)})`;
+    ctx.rect(-dimpleHalfLen - 4, 0, (dimpleHalfLen + 4) * 2, dimpleDepth + 6);
+    ctx.clip();
+
+    // Concave pocket of cloth revealed as the rubber nose compresses inward into +Y
+    ctx.beginPath();
+    ctx.moveTo(-dimpleHalfLen, 0);
+    ctx.quadraticCurveTo(0, dimpleDepth * 1.9, dimpleHalfLen, 0);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(14, 92, 52, ${(0.85 * life).toFixed(3)})`;
     ctx.fill();
+
+    // Subtle dark crease along the compressed rubber curve
+    ctx.beginPath();
+    ctx.moveTo(-dimpleHalfLen, 0);
+    ctx.quadraticCurveTo(0, dimpleDepth * 1.9, dimpleHalfLen, 0);
+    ctx.strokeStyle = `rgba(4, 22, 12, ${(0.65 * life * Math.min(1, 0.45 + impact.intensity)).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.2, radiusPx * 0.14);
+    ctx.stroke();
     ctx.restore();
 
     // 2. First-frame shutter-exposure bridge from exact rail tangent point to current ball position
