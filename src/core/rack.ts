@@ -6,11 +6,27 @@ import type {
   BallState,
   InitialBallPlacement,
   PhysicsConfig,
+  RackPresetId,
   TableDimensions,
 } from "./types";
 
+export const RACK_PRESET_LABELS_ZH: Record<RackPresetId, string> = {
+  standard: "标准开球",
+  "straight-pot": "直线球",
+  "black-spot-break": "黑球围球",
+  "long-pot-screw": "长台拉杆",
+  "snooker-escape": "解球/自由球",
+};
+
 const RED_TRIANGLE_ROWS = 5;
 const APEX_CLEARANCE_FROM_PINK_METERS = 0.001;
+
+function createPottedBall(id: number, kind: BallKind, points: number): BallState {
+  return {
+    ...createRestingBall(id, kind, points, 0, 0),
+    potted: true,
+  };
+}
 
 export function createRestingBall(
   id: number,
@@ -87,4 +103,95 @@ export function createStandardOpeningRack(
   }
 
   return balls;
+}
+
+function buildDrillRack(
+  table: TableDimensions,
+  cuePos: { readonly x: number; readonly y: number },
+  redPositions: readonly { readonly x: number; readonly y: number }[],
+): BallState[] {
+  const spots = getTableSpots(table);
+  const balls: BallState[] = [
+    createRestingBall(0, "cue", 0, cuePos.x, cuePos.y),
+    createRestingBall(16, "yellow", 2, spots.yellow.x, spots.yellow.y),
+    createRestingBall(17, "green", 3, spots.green.x, spots.green.y),
+    createRestingBall(18, "brown", 4, spots.brown.x, spots.brown.y),
+    createRestingBall(19, "blue", 5, spots.blue.x, spots.blue.y),
+    createRestingBall(20, "pink", 6, spots.pink.x, spots.pink.y),
+    createRestingBall(21, "black", 7, spots.black.x, spots.black.y),
+  ];
+
+  for (let i = 0; i < 15; i++) {
+    const id = i + 1;
+    if (i < redPositions.length) {
+      balls.push(createRestingBall(id, "red", 1, redPositions[i].x, redPositions[i].y));
+    } else {
+      balls.push(createPottedBall(id, "red", 1));
+    }
+  }
+  return balls;
+}
+
+export function createPresetRack(
+  preset: RackPresetId,
+  table: TableDimensions,
+  physics: PhysicsConfig,
+  seed: number,
+): BallState[] {
+  if (preset === "standard") {
+    return createStandardOpeningRack(table, physics, seed);
+  }
+
+  const centerY = table.height * 0.5;
+  const spots = getTableSpots(table);
+
+  if (preset === "straight-pot") {
+    // Classic straight-in pot & cue-ball control line-up:
+    // First shot is dead-straight into top-right pocket, plus 4 spaced centre-line straight reds
+    const topRightX = table.width;
+    const diagDx = -0.82;
+    const diagDy = 0.57;
+    const diagLen = Math.hypot(diagDx, diagDy);
+    const ux = diagDx / diagLen;
+    const uy = diagDy / diagLen;
+    const red1 = { x: topRightX + ux * 0.72, y: uy * 0.72 };
+    const cuePos = { x: topRightX + ux * 1.28, y: uy * 1.28 };
+    return buildDrillRack(table, cuePos, [
+      red1,
+      { x: spots.brown.x + 0.52, y: centerY },
+      { x: spots.blue.x + 0.44, y: centerY },
+      { x: spots.pink.x - 0.24, y: centerY },
+      { x: spots.pink.x + 0.28, y: centerY },
+    ]);
+  }
+
+  if (preset === "black-spot-break") {
+    // Black-spot break-building drill: 8 open reds fanned around black & pink spots
+    const cuePos = { x: spots.black.x - 0.34, y: centerY + 0.32 };
+    return buildDrillRack(table, cuePos, [
+      { x: spots.black.x - 0.08, y: centerY - 0.36 },
+      { x: spots.black.x - 0.24, y: centerY - 0.22 },
+      { x: spots.black.x - 0.26, y: centerY + 0.08 },
+      { x: spots.black.x - 0.06, y: centerY + 0.36 },
+      { x: spots.pink.x + 0.16, y: centerY - 0.30 },
+      { x: spots.pink.x + 0.14, y: centerY + 0.28 },
+      { x: spots.pink.x - 0.18, y: centerY - 0.18 },
+      { x: spots.pink.x - 0.18, y: centerY + 0.18 },
+    ]);
+  }
+
+  if (preset === "long-pot-screw") {
+    // Long pot & deep screw drill from baulk toward top-end corner pockets
+    const cuePos = { x: table.baulkLineX - 0.04, y: centerY + 0.17 };
+    return buildDrillRack(table, cuePos, [
+      { x: 2.62, y: 0.44 },
+      { x: 2.94, y: 0.32 },
+      { x: 2.84, y: table.height - 0.38 },
+      { x: 3.12, y: table.height - 0.58 },
+    ]);
+  }
+
+  // "snooker-escape": Cue snookered behind Brown & Blue relative to single target Red
+  const cuePos = { x: spots.brown.x - 0.20, y: centerY };
+  return buildDrillRack(table, cuePos, [{ x: 2.42, y: centerY }]);
 }

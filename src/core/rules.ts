@@ -1,4 +1,5 @@
 import { getTableSpots } from "./config";
+import type { TableGeometry } from "./pockets";
 import { IDENTITY_QUAT } from "./quat";
 import type {
   BallKind,
@@ -187,6 +188,90 @@ export function isSnookeredOnBallOn(
   }
 
   return targets.every((target) => !isTargetBallFullyVisible(cue, target, obstacles, table.ballRadius));
+}
+
+export function clampToPlayableBounds(
+  rawX: number,
+  rawY: number,
+  table: TableDimensions,
+  geometry: TableGeometry,
+): { readonly x: number; readonly y: number } {
+  const margin = table.ballRadius + 0.001;
+  const minX = margin;
+  const maxX = table.width - margin;
+  const minY = margin;
+  const maxY = table.height - margin;
+  const centerX = table.width * 0.5;
+  const centerY = table.height * 0.5;
+
+  let x = Math.min(maxX, Math.max(minX, Number.isFinite(rawX) ? rawX : centerX));
+  let y = Math.min(maxY, Math.max(minY, Number.isFinite(rawY) ? rawY : centerY));
+
+  // Keep dragged balls strictly outside curved pocket jaws and pocket drop pull zones
+  for (let pass = 0; pass < 2; pass++) {
+    for (const pocket of geometry.pockets) {
+      const minPocketDist = pocket.dropRadius + 0.028;
+      const dx = x - pocket.x;
+      const dy = y - pocket.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < minPocketDist) {
+        const pushX = dist > 1e-6 ? dx / dist : centerX - pocket.x;
+        const pushY = dist > 1e-6 ? dy / dist : centerY - pocket.y;
+        const pushLen = Math.hypot(pushX, pushY) || 1;
+        x = pocket.x + (pushX / pushLen) * minPocketDist;
+        y = pocket.y + (pushY / pushLen) * minPocketDist;
+      }
+    }
+
+    for (const jaw of geometry.jaws) {
+      const minJawDist = jaw.radius + table.ballRadius + 0.001;
+      const dx = x - jaw.x;
+      const dy = y - jaw.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < minJawDist) {
+        const pushX = dist > 1e-6 ? dx / dist : centerX - jaw.x;
+        const pushY = dist > 1e-6 ? dy / dist : centerY - jaw.y;
+        const pushLen = Math.hypot(pushX, pushY) || 1;
+        x = jaw.x + (pushX / pushLen) * minJawDist;
+        y = jaw.y + (pushY / pushLen) * minJawDist;
+      }
+    }
+
+    x = Math.min(maxX, Math.max(minX, x));
+    y = Math.min(maxY, Math.max(minY, y));
+  }
+
+  return { x, y };
+}
+
+export function evaluateFreeTableBallPlacement(
+  ballId: number,
+  rawX: number,
+  rawY: number,
+  balls: readonly BallState[],
+  table: TableDimensions,
+  geometry: TableGeometry,
+): CuePlacementPreview {
+  const clamped = clampToPlayableBounds(rawX, rawY, table, geometry);
+  const minDist = 2 * table.ballRadius + PLACEMENT_CLEARANCE_GAP_METERS;
+  const blockingBallIds: number[] = [];
+
+  for (const ball of balls) {
+    if (ball.id === ballId || ball.potted) {
+      continue;
+    }
+    const dist = Math.hypot(clamped.x - ball.x, clamped.y - ball.y);
+    if (dist < minDist - 1e-9) {
+      blockingBallIds.push(ball.id);
+    }
+  }
+
+  return {
+    x: clamped.x,
+    y: clamped.y,
+    isValid: blockingBallIds.length === 0,
+    blockingBallIds,
+  };
 }
 
 export function clampPointToDZone(

@@ -4,6 +4,13 @@ export type BallKind = "cue" | "red" | ColorBallKind;
 
 export type PracticeMode = "rule-break" | "free-table";
 
+export type RackPresetId =
+  | "standard"
+  | "straight-pot"
+  | "black-spot-break"
+  | "long-pot-screw"
+  | "snooker-escape";
+
 export type SessionPhase =
   | "PLACING_CUE_BALL"
   | "AIMING"
@@ -216,6 +223,28 @@ export interface CuePlacementPreview {
   readonly blockingBallIds: readonly number[];
 }
 
+export interface TrailPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface BallShotTrail {
+  readonly ballId: number;
+  readonly ballKind: BallKind;
+  readonly points: readonly TrailPoint[];
+}
+
+export interface LastShotInput {
+  readonly angleRad: number;
+  readonly power: number;
+  readonly tipOffset: CueTipOffset;
+}
+
+export interface UndoResult {
+  readonly restoredShot: LastShotInput;
+  readonly snapshot: SessionSnapshot;
+}
+
 export interface ShotRuleOutcome {
   readonly isFoul: boolean;
   readonly foulPoints: number;
@@ -262,11 +291,16 @@ export interface SessionSnapshot {
   readonly recentEvents: readonly PhysicsEvent[];
   readonly shotEvents: readonly PhysicsEvent[];
   readonly rules: RuleState;
+  readonly activePreset: RackPresetId;
+  readonly canUndo: boolean;
+  readonly undoDepth: number;
+  readonly lastShotTrail: readonly BallShotTrail[];
 }
 
 export interface PracticeSessionOptions {
   readonly seed: number;
   readonly mode?: PracticeMode;
+  readonly preset?: RackPresetId;
   readonly table?: Partial<TableDimensions>;
   readonly physics?: Partial<PhysicsConfig>;
   readonly initialBalls?: readonly InitialBallPlacement[];
@@ -278,12 +312,17 @@ export interface PracticeSessionOptions {
 
 export interface PracticeSession {
   getSnapshot(): SessionSnapshot;
+  setMode(mode: PracticeMode): SessionSnapshot;
+  loadPreset(preset: RackPresetId, seed?: number): SessionSnapshot;
   computeAimPreview(angleRad: number): AimPreview | null;
   previewCueBallPlacement(x: number, y: number): CuePlacementPreview;
   placeCueBall(x: number, y: number): boolean;
+  previewBallPlacement(ballId: number, x: number, y: number): CuePlacementPreview;
+  placeBall(ballId: number, x: number, y: number): boolean;
   nominateColor(color: ColorBallKind): boolean;
   nominateFreeBall(ballId: number): boolean;
   resolveFoulDecision(action: FoulDecisionAction): boolean;
+  undo(): UndoResult | null;
   strike(shot: StrikeInput): void;
   step(dtSeconds: number, timeScale?: number): SessionSnapshot;
   runUntilSettled(maxSimSeconds?: number): SessionSnapshot;

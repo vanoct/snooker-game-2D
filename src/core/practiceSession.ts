@@ -2,23 +2,28 @@ import { computeAimPreview as computeTableAimPreview } from "./aimPreview";
 import { DEFAULT_PHYSICS_CONFIG, STANDARD_TABLE_DIMENSIONS } from "./config";
 import { applyCueStrike, stepPhysicsFixed } from "./physics";
 import { buildTableGeometry } from "./pockets";
-import { createBallsFromPlacements, createStandardOpeningRack } from "./rack";
+import { createBallsFromPlacements, createPresetRack } from "./rack";
 import {
   computeRemainingPoints,
   deriveInitialBallOn,
   evaluateCueBallPlacement,
+  evaluateFreeTableBallPlacement,
   evaluateShotRules,
+  findDefaultDZonePlacement,
   isBallLegalOn,
   isColorBall,
   resetBallKinematics,
 } from "./rules";
 import type {
+  BallKind,
   BallOn,
+  BallShotTrail,
   BallSnapshot,
   BallState,
   ColorBallKind,
   CuePlacementPreview,
   FoulDecisionAction,
+  LastShotInput,
   NominationSource,
   PendingFoulDecision,
   PhysicsConfig,
@@ -26,15 +31,21 @@ import type {
   PracticeMode,
   PracticeSession,
   PracticeSessionOptions,
+  RackPresetId,
   RuleState,
   SessionPhase,
   SessionSnapshot,
   ShotRuleOutcome,
   StrikeInput,
   TableDimensions,
+  TrailPoint,
+  UndoResult,
 } from "./types";
 
 const DEFAULT_MAX_SETTLE_SECONDS = 60;
+const MAX_UNDO_DEPTH = 50;
+const TRAIL_SAMPLE_MIN_DIST_METERS = 0.015;
+const TRAIL_MIN_TOTAL_LENGTH_METERS = 0.01;
 
 interface PreShotMissSnapshot {
   readonly balls: readonly BallSnapshot[];
@@ -44,6 +55,34 @@ interface PreShotMissSnapshot {
   readonly isRespottedBlack: boolean;
   readonly isFreeBallActive: boolean;
   readonly freeBallBallId: number | null;
+}
+
+interface UndoEntry {
+  readonly balls: readonly BallSnapshot[];
+  readonly shotCount: number;
+  readonly ballOn: BallOn;
+  readonly nominatedColor: ColorBallKind | null;
+  readonly nominationSource: NominationSource;
+  readonly frameScore: number;
+  readonly opponentScore: number;
+  readonly currentBreak: number;
+  readonly highestBreak: number;
+  readonly isRespottedBlack: boolean;
+  readonly isFreeBallActive: boolean;
+  readonly freeBallBallId: number | null;
+  readonly pendingFoulDecision: PendingFoulDecision | null;
+  readonly preShotMissSnapshot: PreShotMissSnapshot | null;
+  readonly lastOutcome: ShotRuleOutcome | null;
+  readonly lastShotTrail: readonly BallShotTrail[];
+  readonly shotInput: LastShotInput;
+}
+
+interface MutableBallTrail {
+  readonly ballId: number;
+  readonly ballKind: BallKind;
+  readonly points: TrailPoint[];
+  totalLength: number;
+  finished: boolean;
 }
 
 function cloneBallSnapshot(ball: BallState): BallSnapshot {
@@ -64,7 +103,8 @@ export function createPracticeSession(
     ...DEFAULT_PHYSICS_CONFIG,
     ...options.physics,
   });
-  const mode: PracticeMode = options.mode ?? "free-table";
+  let mode: PracticeMode = options.mode ?? "free-table";
+  let activePreset: RackPresetId = options.preset ?? "standard";
   const geometry = buildTableGeometry(table);
 
   let currentSeed = options.seed;
@@ -73,6 +113,9 @@ export function createPracticeSession(
   let pendingStepEvents: PhysicsEvent[] = [];
   let recentEvents: PhysicsEvent[] = [];
   let shotEvents: PhysicsEvent[] = [];
+  let undoStack: UndoEntry[] = [];
+  let lastShotTrail: BallShotTrail[] = [];
+  let activeTrails: Map<number, MutableBallTrail> = new Map();
 
   let highestBreak = 0;
   let frameScore = options.initialScores?.frameScore ?? 0;
@@ -89,15 +132,19 @@ export function createPracticeSession(
   let preShotMissSnapshot: PreShotMissSnapshot | null = null;
   let lastOutcome: ShotRuleOutcome | null = null;
 
-  const createInitialBalls = (seed: number): BallState[] =>
-    options.initialBalls
+  const createInitialBalls = (seed: number, preset: RackPresetId, useCustomInitial: boolean): BallState[] =>
+    useCustomInitial && options.initialBalls
       ? createBallsFromPlacements(options.initialBalls)
-      : createStandardOpeningRack(table, physics, seed);
+      : createPresetRack(preset, table, physics, seed);
 
-  let balls: BallState[] = createInitialBalls(currentSeed);
+  const shouldStartPlacingCue = (preset: RackPresetId, useCustomInitial: boolean): boolean =>
+    mode === "rule-break" && !useCustomInitial && preset === "standard";
+
+  let balls: BallState[] = createInitialBalls(currentSeed, activePreset, Boolean(options.initialBalls));
   let ballOn: BallOn = deriveInitialBallOn(balls);
-  let phase: SessionPhase =
-    mode === "rule-break" && !options.initialBalls ? "PLACING_CUE_BALL" : "AIMING";
+  let phase: SessionPhase = shouldStartPlacingCue(activePreset, Boolean(options.initialBalls))
+    ? "PLACING_CUE_BALL"
+    : "AIMING";
 
   if (phase === "PLACING_CUE_BALL") {
     const cue = balls.find((b) => b.kind === "cue");
@@ -140,9 +187,95 @@ export function createPracticeSession(
     recentEvents: [...recentEvents],
     shotEvents: [...shotEvents],
     rules: cachedRules,
+    activePreset,
+    canUndo: undoStack.length > 0,
+    undoDepth: undoStack.length,
+    lastShotTrail,
   });
 
+  const startShotTrails = (): void => {
+    activeTrails = new Map();
+    for (const ball of balls) {
+      if (ball.potted) {
+        continue;
+      }
+      activeTrails.set(ball.id, {
+        ballId: ball.id,
+        ballKind: ball.kind,
+        points: [{ x: ball.x, y: ball.y }],
+        totalLength: 0,
+        finished: false,
+      });
+    }
+  };
+
+  const sampleShotTrails = (tickEvents: readonly PhysicsEvent[]): void => {
+    if (activeTrails.size === 0) {
+      return;
+    }
+    const forceBallIds = new Set<number>();
+    const pottedBallIds = new Set<number>();
+    for (const ev of tickEvents) {
+      if (ev.kind === "ball_ball") {
+        forceBallIds.add(ev.ballIdA);
+        forceBallIds.add(ev.ballIdB);
+      } else if (ev.kind === "cushion") {
+        forceBallIds.add(ev.ballId);
+      } else if (ev.kind === "pot") {
+        forceBallIds.add(ev.ballId);
+        pottedBallIds.add(ev.ballId);
+      }
+    }
+
+    for (const ball of balls) {
+      const trail = activeTrails.get(ball.id);
+      if (!trail || trail.finished) {
+        continue;
+      }
+      const lastPt = trail.points[trail.points.length - 1];
+      const segLen = Math.hypot(ball.x - lastPt.x, ball.y - lastPt.y);
+      const isForced = forceBallIds.has(ball.id);
+      if (segLen >= TRAIL_SAMPLE_MIN_DIST_METERS || (isForced && segLen > 1e-4)) {
+        trail.points.push({ x: ball.x, y: ball.y });
+        trail.totalLength += segLen;
+      }
+      if (pottedBallIds.has(ball.id) || ball.potted) {
+        trail.finished = true;
+      }
+    }
+  };
+
+  const commitShotTrails = (): void => {
+    const finalized: BallShotTrail[] = [];
+    for (const ball of balls) {
+      const trail = activeTrails.get(ball.id);
+      if (!trail) {
+        continue;
+      }
+      if (!trail.finished) {
+        const lastPt = trail.points[trail.points.length - 1];
+        const segLen = Math.hypot(ball.x - lastPt.x, ball.y - lastPt.y);
+        if (segLen > 1e-4) {
+          trail.points.push({ x: ball.x, y: ball.y });
+          trail.totalLength += segLen;
+        }
+      }
+      if (trail.points.length >= 2 && trail.totalLength >= TRAIL_MIN_TOTAL_LENGTH_METERS) {
+        finalized.push({
+          ballId: trail.ballId,
+          ballKind: trail.ballKind,
+          points: trail.points,
+        });
+      }
+    }
+    lastShotTrail = finalized;
+    activeTrails = new Map();
+  };
+
   const finalizeShot = (completedShotEvents: readonly PhysicsEvent[]): void => {
+    // Capture final trail endpoints BEFORE rule respot relocates any potted colours
+    commitShotTrails();
+
     if (mode === "rule-break") {
       const result = evaluateShotRules({
         balls,
@@ -182,6 +315,7 @@ export function createPracticeSession(
   };
 
   const advanceFixedTick = (tickEvents: PhysicsEvent[]): void => {
+    const preLen = tickEvents.length;
     const stillMoving = stepPhysicsFixed(
       balls,
       physics.fixedStepSeconds,
@@ -190,13 +324,98 @@ export function createPracticeSession(
       physics,
       tickEvents,
     );
+    const stepSubEvents = tickEvents.length > preLen ? tickEvents.slice(preLen) : [];
+    sampleShotTrails(stepSubEvents);
     if (!stillMoving) {
       finalizeShot([...shotEvents, ...tickEvents]);
     }
   };
 
+  const resetTableStateForRack = (
+    nextPreset: RackPresetId,
+    seed: number,
+    useCustomInitial: boolean,
+  ): SessionSnapshot => {
+    activePreset = nextPreset;
+    currentSeed = seed;
+    balls = createInitialBalls(currentSeed, activePreset, useCustomInitial);
+    ballOn = deriveInitialBallOn(balls);
+    phase = shouldStartPlacingCue(activePreset, useCustomInitial) ? "PLACING_CUE_BALL" : "AIMING";
+    if (phase === "PLACING_CUE_BALL") {
+      const cue = balls.find((b) => b.kind === "cue");
+      if (cue) {
+        cue.potted = true;
+      }
+    }
+    shotCount = 0;
+    frameScore = options.initialScores?.frameScore ?? 0;
+    opponentScore = options.initialScores?.opponentScore ?? 0;
+    currentBreak = 0;
+    isRespottedBlack = false;
+    isFreeBallActive = false;
+    freeBallBallId = null;
+    pendingFoulDecision = null;
+    nominatedColor = null;
+    nominationSource = null;
+    activeShotTargetColor = null;
+    activeShotFreeBallId = null;
+    preShotMissSnapshot = null;
+    lastOutcome = null;
+    undoStack = [];
+    lastShotTrail = [];
+    activeTrails = new Map();
+    timeAccumulator = 0;
+    pendingStepEvents = [];
+    recentEvents = [];
+    shotEvents = [];
+    refreshCachedRules();
+    return getSnapshot();
+  };
+
   return {
     getSnapshot,
+    setMode(nextMode: PracticeMode): SessionSnapshot {
+      if (nextMode === mode) {
+        return getSnapshot();
+      }
+      mode = nextMode;
+      pendingFoulDecision = null;
+      isFreeBallActive = false;
+      freeBallBallId = null;
+      nominatedColor = null;
+      nominationSource = null;
+      activeShotTargetColor = null;
+      activeShotFreeBallId = null;
+      preShotMissSnapshot = null;
+
+      if (phase !== "SIMULATING") {
+        if (mode === "free-table") {
+          const cue = balls.find((b) => b.kind === "cue");
+          if (cue && cue.potted) {
+            const defPos = findDefaultDZonePlacement(balls, table);
+            cue.x = defPos.x;
+            cue.y = defPos.y;
+            resetBallKinematics(cue);
+            cue.potted = false;
+          }
+          lastOutcome = null;
+          phase = "AIMING";
+        } else {
+          ballOn = deriveInitialBallOn(balls);
+          currentBreak = 0;
+          isRespottedBlack = false;
+          lastOutcome = null;
+          const cue = balls.find((b) => b.kind === "cue");
+          phase = !cue || cue.potted ? "PLACING_CUE_BALL" : "AIMING";
+        }
+      }
+
+      refreshCachedRules();
+      return getSnapshot();
+    },
+    loadPreset(preset: RackPresetId, seed?: number): SessionSnapshot {
+      return resetTableStateForRack(preset, seed ?? currentSeed, false);
+    },
     computeAimPreview(angleRad: number) {
       return computeTableAimPreview(balls, angleRad, table, geometry);
     },
@@ -220,6 +439,29 @@ export function createPracticeSession(
       resetBallKinematics(cueBall);
       cueBall.potted = false;
       phase = "AIMING";
+      refreshCachedRules();
+      return true;
+    },
+    previewBallPlacement(ballId: number, x: number, y: number): CuePlacementPreview {
+      return evaluateFreeTableBallPlacement(ballId, x, y, balls, table, geometry);
+    },
+    placeBall(ballId: number, x: number, y: number): boolean {
+      if (mode !== "free-table" || phase !== "AIMING") {
+        return false;
+      }
+      const ball = balls.find((b) => b.id === ballId);
+      if (!ball) {
+        return false;
+      }
+      const preview = evaluateFreeTableBallPlacement(ballId, x, y, balls, table, geometry);
+      if (!preview.isValid) {
+        return false;
+      }
+      ball.x = preview.x;
+      ball.y = preview.y;
+      resetBallKinematics(ball);
+      ball.potted = false;
+      ballOn = deriveInitialBallOn(balls);
       refreshCachedRules();
       return true;
     },
@@ -311,6 +553,56 @@ export function createPracticeSession(
 
       return false;
     },
+    undo(): UndoResult | null {
+      const entry = undoStack.pop();
+      if (!entry) {
+        return null;
+      }
+
+      for (const saved of entry.balls) {
+        const target = balls.find((b) => b.id === saved.id);
+        if (!target) continue;
+        target.x = saved.x;
+        target.y = saved.y;
+        target.potted = saved.potted;
+        resetBallKinematics(target);
+        target.quat = { ...saved.quat };
+      }
+
+      shotCount = entry.shotCount;
+      ballOn = entry.ballOn;
+      nominatedColor = entry.nominatedColor;
+      nominationSource = entry.nominationSource;
+      frameScore = entry.frameScore;
+      opponentScore = entry.opponentScore;
+      currentBreak = entry.currentBreak;
+      highestBreak = entry.highestBreak;
+      isRespottedBlack = entry.isRespottedBlack;
+      isFreeBallActive = entry.isFreeBallActive;
+      freeBallBallId = entry.freeBallBallId;
+      pendingFoulDecision = entry.pendingFoulDecision;
+      preShotMissSnapshot = entry.preShotMissSnapshot;
+      lastOutcome = entry.lastOutcome;
+      lastShotTrail = [...entry.lastShotTrail];
+      activeTrails = new Map();
+      activeShotTargetColor = null;
+      activeShotFreeBallId = null;
+      timeAccumulator = 0;
+      pendingStepEvents = [];
+      recentEvents = [];
+      shotEvents = [];
+      phase = "AIMING";
+      refreshCachedRules();
+
+      return {
+        restoredShot: {
+          angleRad: entry.shotInput.angleRad,
+          power: entry.shotInput.power,
+          tipOffset: { ...entry.shotInput.tipOffset },
+        },
+        snapshot: getSnapshot(),
+      };
+    },
     strike(shot: StrikeInput): void {
       if (phase !== "AIMING") {
         return;
@@ -328,9 +620,43 @@ export function createPracticeSession(
         return;
       }
 
+      const clonedBalls = balls.map(cloneBallSnapshot);
+      const clampedPower = Math.min(1, Math.max(0, shot.power));
+      const normalizedTipOffset = {
+        x: shot.tipOffset?.x ?? 0,
+        y: shot.tipOffset?.y ?? 0,
+      };
+
+      undoStack.push({
+        balls: clonedBalls,
+        shotCount,
+        ballOn,
+        nominatedColor,
+        nominationSource,
+        frameScore,
+        opponentScore,
+        currentBreak,
+        highestBreak,
+        isRespottedBlack,
+        isFreeBallActive,
+        freeBallBallId,
+        pendingFoulDecision,
+        preShotMissSnapshot,
+        lastOutcome,
+        lastShotTrail: [...lastShotTrail],
+        shotInput: {
+          angleRad: shot.angleRad,
+          power: clampedPower,
+          tipOffset: normalizedTipOffset,
+        },
+      });
+      if (undoStack.length > MAX_UNDO_DEPTH) {
+        undoStack.shift();
+      }
+
       if (mode === "rule-break") {
         preShotMissSnapshot = {
-          balls: balls.map(cloneBallSnapshot),
+          balls: clonedBalls,
           ballOn,
           nominatedColor,
           nominationSource,
@@ -358,6 +684,9 @@ export function createPracticeSession(
           }
         }
       }
+
+      startShotTrails();
+      lastShotTrail = [];
 
       const strikeEvent = applyCueStrike(
         cueBall,
@@ -420,38 +749,11 @@ export function createPracticeSession(
       return getSnapshot();
     },
     resetRack(seed?: number): SessionSnapshot {
-      if (seed !== undefined) {
-        currentSeed = seed;
-      }
-      balls = createInitialBalls(currentSeed);
-      ballOn = deriveInitialBallOn(balls);
-      phase = mode === "rule-break" && !options.initialBalls ? "PLACING_CUE_BALL" : "AIMING";
-      if (phase === "PLACING_CUE_BALL") {
-        const cue = balls.find((b) => b.kind === "cue");
-        if (cue) {
-          cue.potted = true;
-        }
-      }
-      shotCount = 0;
-      frameScore = options.initialScores?.frameScore ?? 0;
-      opponentScore = options.initialScores?.opponentScore ?? 0;
-      currentBreak = 0;
-      isRespottedBlack = false;
-      isFreeBallActive = false;
-      freeBallBallId = null;
-      pendingFoulDecision = null;
-      nominatedColor = null;
-      nominationSource = null;
-      activeShotTargetColor = null;
-      activeShotFreeBallId = null;
-      preShotMissSnapshot = null;
-      lastOutcome = null;
-      timeAccumulator = 0;
-      pendingStepEvents = [];
-      recentEvents = [];
-      shotEvents = [];
-      refreshCachedRules();
-      return getSnapshot();
+      return resetTableStateForRack(
+        activePreset,
+        seed ?? currentSeed,
+        Boolean(options.initialBalls),
+      );
     },
   };
 }

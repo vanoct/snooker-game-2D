@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createSnookerSoundEngine, type SnookerSoundEngine } from "./audio/soundEngine";
 import { CueTipControl } from "./components/CueTipControl";
 import { createPracticeSession } from "./core/practiceSession";
+import { RACK_PRESET_LABELS_ZH } from "./core/rack";
 import {
   ballKindLabelZh,
   ballOnBasePoints,
@@ -18,7 +19,9 @@ import type {
   CuePlacementPreview,
   CueTipOffset,
   FoulDecisionAction,
+  PracticeMode,
   PracticeSession,
+  RackPresetId,
   RuleState,
   SessionPhase,
 } from "./core/types";
@@ -36,6 +39,7 @@ import {
   type CueBallStyle,
   type CushionImpactVisual,
   createStaticTableCanvas,
+  type FreeTableDragVisual,
   type GuidelineLevel,
   renderTableFrame,
   type RuleVisualState,
@@ -56,6 +60,16 @@ const GUIDELINE_OPTIONS: readonly { readonly value: GuidelineLevel; readonly lab
   { value: "standard", label: "标准" },
   { value: "hardcore", label: "硬核" },
 ];
+
+const RACK_PRESET_ORDER: readonly RackPresetId[] = [
+  "standard",
+  "straight-pot",
+  "black-spot-break",
+  "long-pot-screw",
+  "snooker-escape",
+];
+
+const DRAG_ACTIVATION_THRESHOLD_PX = 4;
 
 const NOMINATION_KEY_MAP: Record<string, ColorBallKind> = {
   "2": "yellow",
@@ -91,6 +105,23 @@ interface FreeBallOption {
   readonly id: number;
   readonly kind: BallKind;
   readonly label: string;
+}
+
+interface PottedTrayItem {
+  readonly ballId: number;
+  readonly kind: BallKind;
+  readonly label: string;
+  readonly count: number;
+}
+
+interface ActiveDragState {
+  readonly ballId: number;
+  readonly ballKind: BallKind;
+  readonly startX: number;
+  readonly startY: number;
+  readonly fromTray: boolean;
+  isActive: boolean;
+  preview: CuePlacementPreview;
 }
 
 function resolveHighlightedColor(
@@ -143,6 +174,7 @@ export function App() {
   const prevPhaseRef = useRef<SessionPhase>(initialSnapshot.phase);
   const loupeHeldRef = useRef<boolean>(false);
   const fastForwardHeldRef = useRef<boolean>(false);
+  const dragStateRef = useRef<ActiveDragState | null>(null);
 
   const aimRef = useRef<AimVisualState>({
     angleRad: 0,
@@ -154,17 +186,23 @@ export function App() {
 
   const [phase, setPhase] = useState<SessionPhase>(initialSnapshot.phase);
   const [rules, setRules] = useState<RuleState>(initialSnapshot.rules);
+  const [activePreset, setActivePreset] = useState<RackPresetId>(initialSnapshot.activePreset);
+  const [undoDepth, setUndoDepth] = useState<number>(initialSnapshot.undoDepth);
+  const [pottedTrayItems, setPottedTrayItems] = useState<readonly PottedTrayItem[]>([]);
   const [freeBallOptions, setFreeBallOptions] = useState<readonly FreeBallOption[]>([]);
   const [autoLockedColor, setAutoLockedColor] = useState<ColorBallKind | null>(null);
   const [isPlacementValid, setIsPlacementValid] = useState<boolean>(
     placementPreviewRef.current?.isValid ?? true,
   );
+  const [isDraggingBall, setIsDraggingBall] = useState<boolean>(false);
+  const [isDragValid, setIsDragValid] = useState<boolean>(true);
   const [isAngleLocked, setIsAngleLocked] = useState<boolean>(false);
   const [powerRatio, setPowerRatio] = useState<number>(DEFAULT_POWER_RATIO);
   const [aimAngleDegText, setAimAngleDegText] = useState<string>(formatDegrees(0));
   const [tipOffset, setTipOffset] = useState<CueTipOffset>({ x: 0, y: 0 });
   const [cueBallStyle, setCueBallStyle] = useState<CueBallStyle>("classic");
   const [guidelineLevel, setGuidelineLevel] = useState<GuidelineLevel>("practice");
+  const [showShotTrail, setShowShotTrail] = useState<boolean>(true);
   const [isLoupeActive, setIsLoupeActive] = useState<boolean>(false);
   const [isFastForwarding, setIsFastForwarding] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -176,6 +214,8 @@ export function App() {
   tipOffsetRef.current = tipOffset;
   const cueBallStyleRef = useRef<CueBallStyle>(cueBallStyle);
   cueBallStyleRef.current = cueBallStyle;
+  const showShotTrailRef = useRef<boolean>(showShotTrail);
+  showShotTrailRef.current = showShotTrail;
 
   const syncAutoLockedColor = useCallback((session: PracticeSession) => {
     const snap = session.getSnapshot();
@@ -240,6 +280,51 @@ export function App() {
       const snap = session.getSnapshot();
       setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
       setRules((prev) => (prev === snap.rules ? prev : snap.rules));
+      setActivePreset((prev) => (prev === snap.activePreset ? prev : snap.activePreset));
+      setUndoDepth((prev) => (prev === snap.undoDepth ? prev : snap.undoDepth));
+
+      if (snap.rules.mode === "free-table") {
+        const potted = snap.balls.filter((b) => b.potted);
+        const items: PottedTrayItem[] = [];
+        const pottedCue = potted.find((b) => b.kind === "cue");
+        if (pottedCue) {
+          items.push({ ballId: pottedCue.id, kind: "cue", label: "母球", count: 1 });
+        }
+        const pottedReds = potted.filter((b) => b.kind === "red");
+        if (pottedReds.length > 0) {
+          items.push({
+            ballId: pottedReds[0].id,
+            kind: "red",
+            label: "红球",
+            count: pottedReds.length,
+          });
+        }
+        const pottedColors = potted
+          .filter((b) => isColorBall(b.kind))
+          .sort((a, b) => a.points - b.points);
+        for (const c of pottedColors) {
+          items.push({
+            ballId: c.id,
+            kind: c.kind,
+            label: ballKindLabelZh(c.kind),
+            count: 1,
+          });
+        }
+        setPottedTrayItems((prev) => {
+          if (
+            prev.length === items.length &&
+            prev.every(
+              (item, idx) => item.ballId === items[idx].ballId && item.count === items[idx].count,
+            )
+          ) {
+            return prev;
+          }
+          return items;
+        });
+      } else {
+        setPottedTrayItems((prev) => (prev.length === 0 ? prev : []));
+      }
+
       if (snap.rules.isFreeBallActive) {
         const eligibleSet = new Set(getEligibleFreeBallIds(snap.balls, snap.rules.ballOn));
         const nextOptions: FreeBallOption[] = snap.balls
@@ -266,6 +351,118 @@ export function App() {
     },
     [syncAutoLockedColor],
   );
+
+  const clearDragState = useCallback(() => {
+    dragStateRef.current = null;
+    setIsDraggingBall(false);
+    setIsDragValid(true);
+  }, []);
+
+  const handleModeChange = useCallback(
+    (nextMode: PracticeMode) => {
+      const session = sessionRef.current;
+      if (!session) {
+        return;
+      }
+      clearDragState();
+      setIsAngleLocked(false);
+      hasFineTunedRef.current = false;
+      const nextSnap = session.setMode(nextMode);
+      prevPhaseRef.current = nextSnap.phase;
+      if (nextSnap.phase === "PLACING_CUE_BALL") {
+        const defPreview = buildDefaultPlacementPreview(session);
+        placementPreviewRef.current = defPreview;
+        setIsPlacementValid(defPreview.isValid);
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview: null,
+        };
+      } else {
+        placementPreviewRef.current = null;
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview:
+            nextSnap.phase === "AIMING"
+              ? session.computeAimPreview(aimRef.current.angleRad)
+              : null,
+        };
+      }
+      syncUiFromSnapshot(session);
+    },
+    [clearDragState, syncUiFromSnapshot],
+  );
+
+  const handleLoadPreset = useCallback(
+    (preset: RackPresetId) => {
+      const session = sessionRef.current;
+      if (!session) {
+        return;
+      }
+      clearDragState();
+      setIsAngleLocked(false);
+      tipOffsetRef.current = { x: 0, y: 0 };
+      setTipOffset({ x: 0, y: 0 });
+      setPowerRatio(DEFAULT_POWER_RATIO);
+      hasFineTunedRef.current = false;
+      cushionImpactsRef.current = [];
+      const nextSnap = session.loadPreset(preset);
+      prevPhaseRef.current = nextSnap.phase;
+      if (nextSnap.phase === "PLACING_CUE_BALL") {
+        const defPreview = buildDefaultPlacementPreview(session);
+        placementPreviewRef.current = defPreview;
+        setIsPlacementValid(defPreview.isValid);
+        aimRef.current = {
+          ...aimRef.current,
+          power: DEFAULT_POWER_RATIO,
+          isLocked: false,
+          preview: null,
+        };
+      } else {
+        placementPreviewRef.current = null;
+        aimRef.current = {
+          ...aimRef.current,
+          power: DEFAULT_POWER_RATIO,
+          isLocked: false,
+        };
+        updateAimAngle(0);
+      }
+      syncUiFromSnapshot(session);
+    },
+    [clearDragState, syncUiFromSnapshot, updateAimAngle],
+  );
+
+  const handleUndo = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session) {
+      return;
+    }
+    const result = session.undo();
+    if (!result) {
+      return;
+    }
+    clearDragState();
+    placementPreviewRef.current = null;
+    cushionImpactsRef.current = [];
+    setIsAngleLocked(false);
+
+    const { restoredShot, snapshot } = result;
+    prevPhaseRef.current = snapshot.phase;
+    tipOffsetRef.current = { ...restoredShot.tipOffset };
+    setTipOffset({ ...restoredShot.tipOffset });
+    setPowerRatio(restoredShot.power);
+    hasFineTunedRef.current = true;
+    aimRef.current = {
+      ...aimRef.current,
+      angleRad: restoredShot.angleRad,
+      power: restoredShot.power,
+      isLocked: false,
+      preview: session.computeAimPreview(restoredShot.angleRad),
+    };
+    setAimAngleDegText(formatDegrees(restoredShot.angleRad));
+    syncUiFromSnapshot(session);
+  }, [clearDragState, syncUiFromSnapshot]);
 
   const handleNominateFreeBall = useCallback(
     (ballId: number) => {
@@ -406,12 +603,37 @@ export function App() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && aimRef.current.isLocked) {
-        unlockAim();
-        return;
+      if (event.key === "Escape") {
+        if (dragStateRef.current) {
+          clearDragState();
+          return;
+        }
+        if (aimRef.current.isLocked) {
+          unlockAim();
+          return;
+        }
       }
 
       if (isTextEditableTarget(event.target)) {
+        return;
+      }
+
+      const lower = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && lower === "z") {
+        event.preventDefault();
+        handleUndo();
+        return;
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && lower === "u" && !event.repeat) {
+        event.preventDefault();
+        handleUndo();
+        return;
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && lower === "t" && !event.repeat) {
+        event.preventDefault();
+        setShowShotTrail((prev) => !prev);
         return;
       }
 
@@ -459,8 +681,7 @@ export function App() {
         return;
       }
 
-      const lower = event.key.toLowerCase();
-      if (lower === "z") {
+      if (lower === "z" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (!loupeHeldRef.current) {
           loupeHeldRef.current = true;
           setIsLoupeActive(true);
@@ -515,9 +736,11 @@ export function App() {
       window.removeEventListener("blur", handleWindowBlur);
     };
   }, [
+    clearDragState,
     confirmCurrentCuePlacement,
     handleGuidelineChange,
     handleNominateFreeBall,
+    handleUndo,
     nudgeAimAngle,
     syncUiFromSnapshot,
     unlockAim,
@@ -647,21 +870,40 @@ export function App() {
           );
         }
 
+        const activeDrag = dragStateRef.current;
+        const dragPlacement: FreeTableDragVisual | null =
+          snapshot.phase === "AIMING" &&
+          snapshot.rules.mode === "free-table" &&
+          activeDrag &&
+          activeDrag.isActive
+            ? {
+                ballId: activeDrag.ballId,
+                ballKind: activeDrag.ballKind,
+                preview: activeDrag.preview,
+              }
+            : null;
+
         const ruleVisuals: RuleVisualState = {
           placementPreview:
             snapshot.phase === "PLACING_CUE_BALL" ? placementPreviewRef.current : null,
           highlightedColor:
-            snapshot.phase === "AIMING" && !snapshot.rules.isFreeBallActive
+            snapshot.phase === "AIMING" &&
+            snapshot.rules.mode === "rule-break" &&
+            !snapshot.rules.isFreeBallActive
               ? resolveHighlightedColor(snapshot.rules, aimRef.current)
               : null,
           freeBall:
-            snapshot.phase === "AIMING" && snapshot.rules.isFreeBallActive
+            snapshot.phase === "AIMING" &&
+            snapshot.rules.mode === "rule-break" &&
+            snapshot.rules.isFreeBallActive
               ? {
                   eligibleIds: getEligibleFreeBallIds(snapshot.balls, snapshot.rules.ballOn),
                   nominatedId: snapshot.rules.freeBallBallId,
                   ballOnPoints: ballOnBasePoints(snapshot.rules.ballOn),
                 }
               : null,
+          dragPlacement,
+          showShotTrail: showShotTrailRef.current,
         };
 
         const ctx = canvas.getContext("2d");
@@ -729,6 +971,24 @@ export function App() {
     }
 
     const snap = session.getSnapshot();
+    const drag = dragStateRef.current;
+    if (drag && !drag.fromTray && snap.phase === "AIMING" && snap.rules.mode === "free-table") {
+      if (!drag.isActive) {
+        const movedPx = Math.hypot(pointer.x - drag.startX, pointer.y - drag.startY);
+        if (movedPx >= DRAG_ACTIVATION_THRESHOLD_PX) {
+          drag.isActive = true;
+          setIsDraggingBall(true);
+        }
+      }
+      if (drag.isActive) {
+        const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+        const preview = session.previewBallPlacement(drag.ballId, worldPos.x, worldPos.y);
+        drag.preview = preview;
+        setIsDragValid((prev) => (prev === preview.isValid ? prev : preview.isValid));
+      }
+      return;
+    }
+
     if (snap.phase === "PLACING_CUE_BALL") {
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
       const preview = session.previewCueBallPlacement(worldPos.x, worldPos.y);
@@ -817,6 +1077,30 @@ export function App() {
 
     soundEngineRef.current?.unlock();
 
+    // Free Table mode: pressing an on-table ball initiates drag-to-place (with quick-click fallback)
+    if (snap.rules.mode === "free-table" && !aimRef.current.isLocked) {
+      const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+      const pickRadius = snap.table.ballRadius * 1.45;
+      const hitBall = snap.balls.find(
+        (b) => !b.potted && Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
+      );
+      if (hitBall) {
+        const preview = session.previewBallPlacement(hitBall.id, hitBall.x, hitBall.y);
+        dragStateRef.current = {
+          ballId: hitBall.id,
+          ballKind: hitBall.kind,
+          startX: pointer.x,
+          startY: pointer.y,
+          fromTray: false,
+          isActive: false,
+          preview,
+        };
+        setIsDragValid(preview.isValid);
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+
     // Free Ball turn: player MUST click an eligible non-target ball to nominate before aiming/striking,
     // and can click another eligible non-target ball before striking to switch nomination.
     if (snap.rules.isFreeBallActive) {
@@ -899,6 +1183,148 @@ export function App() {
       tipOffset: tipOffsetRef.current,
     });
     syncUiFromSnapshot(session);
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.fromTray) {
+      return;
+    }
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+
+    const session = sessionRef.current;
+    const vp = viewportRef.current;
+    const pointer = getPointerCoords(event);
+
+    if (drag.isActive) {
+      if (session && vp && pointer) {
+        const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+        const finalPreview = session.previewBallPlacement(drag.ballId, worldPos.x, worldPos.y);
+        if (finalPreview.isValid) {
+          session.placeBall(drag.ballId, finalPreview.x, finalPreview.y);
+          aimRef.current = {
+            ...aimRef.current,
+            preview: session.computeAimPreview(aimRef.current.angleRad),
+          };
+          syncUiFromSnapshot(session);
+        }
+      }
+      clearDragState();
+      return;
+    }
+
+    // Quick click on an object ball without dragging -> lock aim direction normally
+    const clickedBallKind = drag.ballKind;
+    clearDragState();
+    if (session && vp && pointer && clickedBallKind !== "cue" && !aimRef.current.isLocked) {
+      const lockedAngle =
+        computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad;
+      updateAimAngle(lockedAngle);
+      aimRef.current = {
+        ...aimRef.current,
+        isLocked: true,
+      };
+      setIsAngleLocked(true);
+    }
+  };
+
+  const handleTrayBallPointerDown = (
+    item: PottedTrayItem,
+    event: React.PointerEvent<HTMLButtonElement>,
+  ) => {
+    if (event.button !== 0) {
+      return;
+    }
+    const session = sessionRef.current;
+    const vp = viewportRef.current;
+    const canvas = canvasRef.current;
+    if (!session || !vp || !canvas) {
+      return;
+    }
+    const snap = session.getSnapshot();
+    if (snap.rules.mode !== "free-table" || snap.phase !== "AIMING") {
+      return;
+    }
+    event.preventDefault();
+    soundEngineRef.current?.unlock();
+    unlockAim();
+
+    const initialWorld = { x: snap.table.width * 0.5, y: snap.table.height * 0.5 };
+    const initialPreview = session.previewBallPlacement(item.ballId, initialWorld.x, initialWorld.y);
+    dragStateRef.current = {
+      ballId: item.ballId,
+      ballKind: item.kind,
+      startX: event.clientX,
+      startY: event.clientY,
+      fromTray: true,
+      isActive: true,
+      preview: initialPreview,
+    };
+    setIsDraggingBall(true);
+    setIsDragValid(initialPreview.isValid);
+
+    const onWindowPointerMove = (moveEvent: PointerEvent) => {
+      const curDrag = dragStateRef.current;
+      const curVp = viewportRef.current;
+      const curCanvas = canvasRef.current;
+      if (!curDrag || !curVp || !curCanvas) {
+        return;
+      }
+      const rect = curCanvas.getBoundingClientRect();
+      const px = moveEvent.clientX - rect.left;
+      const py = moveEvent.clientY - rect.top;
+      const worldPos = screenToWorldWithCamera(px, py, curVp, cameraRef.current);
+      const preview = session.previewBallPlacement(curDrag.ballId, worldPos.x, worldPos.y);
+      curDrag.preview = preview;
+      setIsDragValid((prev) => (prev === preview.isValid ? prev : preview.isValid));
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onWindowPointerMove);
+      window.removeEventListener("pointerup", onWindowPointerUp);
+      window.removeEventListener("pointercancel", onWindowPointerCancel);
+    };
+
+    const onWindowPointerUp = (upEvent: PointerEvent) => {
+      cleanup();
+      const curDrag = dragStateRef.current;
+      const curVp = viewportRef.current;
+      const curCanvas = canvasRef.current;
+      if (curDrag && curVp && curCanvas) {
+        const rect = curCanvas.getBoundingClientRect();
+        const insideCanvas =
+          upEvent.clientX >= rect.left &&
+          upEvent.clientX <= rect.right &&
+          upEvent.clientY >= rect.top &&
+          upEvent.clientY <= rect.bottom;
+        if (insideCanvas) {
+          const px = upEvent.clientX - rect.left;
+          const py = upEvent.clientY - rect.top;
+          const worldPos = screenToWorldWithCamera(px, py, curVp, cameraRef.current);
+          const finalPreview = session.previewBallPlacement(curDrag.ballId, worldPos.x, worldPos.y);
+          if (finalPreview.isValid) {
+            session.placeBall(curDrag.ballId, finalPreview.x, finalPreview.y);
+            aimRef.current = {
+              ...aimRef.current,
+              preview: session.computeAimPreview(aimRef.current.angleRad),
+            };
+            syncUiFromSnapshot(session);
+          }
+        }
+      }
+      clearDragState();
+    };
+
+    const onWindowPointerCancel = () => {
+      cleanup();
+      clearDragState();
+    };
+
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", onWindowPointerUp);
+    window.addEventListener("pointercancel", onWindowPointerCancel);
   };
 
   const handlePowerChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1028,17 +1454,36 @@ export function App() {
 
   const controlsDisabled = phase !== "AIMING" || awaitingFreeBallNomination;
   const canvasCursorClass =
-    phase === "PLACING_CUE_BALL"
-      ? isPlacementValid
+    isDraggingBall
+      ? isDragValid
         ? "is-placing"
         : "is-placing-invalid"
-      : awaitingFreeBallNomination
-        ? "is-free-ball-pick"
-        : isAngleLocked
-          ? "is-locked"
-          : "";
+      : phase === "PLACING_CUE_BALL"
+        ? isPlacementValid
+          ? "is-placing"
+          : "is-placing-invalid"
+        : awaitingFreeBallNomination
+          ? "is-free-ball-pick"
+          : isAngleLocked
+            ? "is-locked"
+            : "";
 
   const stageNotice = (() => {
+    if (isDraggingBall && !isDragValid) {
+      return {
+        kind: "foul" as const,
+        text: "位置与台面其他球重叠（< 2R + 0.5 mm），请移至空白处放置",
+      };
+    }
+    if (isDraggingBall) {
+      return {
+        kind: "info" as const,
+        text: "自由摆球：拖动到有效库边内空白处松手即可落球（按 Esc 取消）",
+      };
+    }
+    if (rules.mode === "free-table") {
+      return null;
+    }
     if (phase === "FOUL_DECISION") {
       return null;
     }
@@ -1085,23 +1530,27 @@ export function App() {
   })();
 
   const bottomHint =
-    phase === "FRAME_OVER"
-      ? "本局已结束 · 点击「再来一局」或右上角「重新摆球」开启新的一局"
-      : phase === "FOUL_DECISION"
-        ? "犯规判罚待决策：请在桌面面板选择继续击打、复位重打（Miss）或启用自由球（Free Ball）"
-        : phase === "PLACING_CUE_BALL"
-          ? "开球区（D-Zone）摆球：移动光标自动贴合边线 · 单击或按 Enter 确认落球"
-          : phase === "SIMULATING"
-            ? "按住 Space 键可 3× 无损快进收尾滚动"
-            : awaitingFreeBallNomination
-              ? "自由球已启用（出杆已锁定）：请点击台面发光的非目标球、顶部按钮或按 2~7 完成指球"
-              : isAngleLocked
-                ? "方向已锁定：滚轮 / ←→ / Shift 微调 0.02°，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
-                : rules.isFreeBallActive
-                  ? "自由球已指：可瞄准出杆（落袋按目标球计分并复位；出杆前可点击其他非目标球改指）"
-                  : rules.ballOn.kind === "any-color"
-                    ? "彩球回合：瞄准自动锁定彩球，点击台面彩球或按 2~7 手动指球 · 左键锁定方向"
-                    : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 放大 · 左键锁定方向";
+    isDraggingBall
+      ? "自由摆球拖拽中：松开鼠标放置球体（拖出库边自动钳制，重叠位置禁止落球）"
+      : phase === "FRAME_OVER"
+        ? "本局已结束 · 点击「再来一局」或右上角「重新摆球」开启新的一局"
+        : phase === "FOUL_DECISION"
+          ? "犯规判罚待决策：请在桌面面板选择继续击打、复位重打（Miss）或启用自由球（Free Ball）"
+          : phase === "PLACING_CUE_BALL"
+            ? "开球区（D-Zone）摆球：移动光标自动贴合边线 · 单击或按 Enter 确认落球"
+            : phase === "SIMULATING"
+              ? "按住 Space 键可 3× 无损快进收尾滚动 · U / Ctrl+Z 随时悔杆"
+              : awaitingFreeBallNomination
+                ? "自由球已启用（出杆已锁定）：请点击台面发光的非目标球、顶部按钮或按 2~7 完成指球"
+                : isAngleLocked
+                  ? "方向已锁定：滚轮 / ←→ / Shift 微调 0.02°，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
+                  : rules.mode === "free-table"
+                    ? "自由摆球模式：直接拖拽台面任意球或从左下球槽拖回台面 · 左键锁定方向 · U / Ctrl+Z 悔杆"
+                    : rules.isFreeBallActive
+                      ? "自由球已指：可瞄准出杆（落袋按目标球计分并复位；出杆前可点击其他非目标球改指）"
+                      : rules.ballOn.kind === "any-color"
+                        ? "彩球回合：瞄准自动锁定彩球，点击台面彩球或按 2~7 手动指球 · 左键锁定方向"
+                        : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · Z 放大 · U/Ctrl+Z 悔杆 · 左键锁定方向";
 
   return (
     <div className="app-shell">
@@ -1109,29 +1558,60 @@ export function App() {
         <div className="brand">
           <span className="brand-dot" />
           <h1>2D 硬核斯诺克</h1>
-          <span className="badge">规则清台练习</span>
+          <button
+            type="button"
+            className={`badge mode-badge-btn ${rules.mode === "free-table" ? "is-free-table" : ""}`}
+            onClick={(event) => {
+              event.currentTarget.blur();
+              handleModeChange(rules.mode === "rule-break" ? "free-table" : "rule-break");
+            }}
+            title="点击快速切换「规则清台练习」与「自由摆球模式」"
+          >
+            {rules.mode === "rule-break" ? "规则清台练习" : "自由摆球模式"}
+          </button>
         </div>
 
         <div className="status-group">
-          <span
-            className={`ball-on-pill ${rules.isRespottedBlack ? "is-respotted" : ""} ${rules.isFreeBallActive ? "is-free-ball" : ""}`}
-          >
-            <span className={`ball-dot ${ballOnDotClass}`} />
-            {ballOnLabel}
-          </span>
+          {rules.mode === "rule-break" ? (
+            <>
+              <span
+                className={`ball-on-pill ${rules.isRespottedBlack ? "is-respotted" : ""} ${rules.isFreeBallActive ? "is-free-ball" : ""}`}
+              >
+                <span className={`ball-dot ${ballOnDotClass}`} />
+                {ballOnLabel}
+              </span>
 
-          <span className="metric-chip">
-            单杆 <strong>{rules.currentBreak}</strong>
-          </span>
-          <span className="metric-chip">
-            最高 <strong>{rules.highestBreak}</strong>
-          </span>
-          <span className="metric-chip">
-            剩余 <strong>{rules.remainingPoints}</strong>
-          </span>
-          <span className="metric-chip" title="本局得分 : 犯规罚分（平分进入争黑）">
-            局分 <strong>{rules.frameScore}:{rules.opponentScore}</strong>
-          </span>
+              <span className="metric-chip">
+                单杆 <strong>{rules.currentBreak}</strong>
+              </span>
+              <span className="metric-chip">
+                最高 <strong>{rules.highestBreak}</strong>
+              </span>
+              <span className="metric-chip">
+                剩余 <strong>{rules.remainingPoints}</strong>
+              </span>
+              <span className="metric-chip" title="本局得分 : 犯规罚分（平分进入争黑）">
+                局分 <strong>{rules.frameScore}:{rules.opponentScore}</strong>
+              </span>
+            </>
+          ) : (
+            <span className="ball-on-pill is-free-table-pill">
+              自由摆球 · {RACK_PRESET_LABELS_ZH[activePreset]}（可拖拽任意球）
+            </span>
+          )}
+
+          <button
+            type="button"
+            className="undo-btn"
+            disabled={undoDepth === 0}
+            onClick={(event) => {
+              event.currentTarget.blur();
+              handleUndo();
+            }}
+            title="退回上一杆球位、规则状态及上次瞄准角度与击球点（快捷键 U 或 Ctrl+Z）"
+          >
+            悔杆{undoDepth > 0 ? ` (${undoDepth})` : ""}
+          </button>
 
           <div className="audio-control" aria-label="音效控制">
             <button
@@ -1181,6 +1661,77 @@ export function App() {
           aria-label="折叠工具栏"
         >
           <div className="toolbar-section">
+            <span className="toolbar-label">模式</span>
+            <div className="segmented-toggle" role="group" aria-label="练球模式">
+              <button
+                type="button"
+                className={`seg-btn ${rules.mode === "rule-break" ? "active" : ""}`}
+                onClick={(event) => {
+                  event.currentTarget.blur();
+                  handleModeChange("rule-break");
+                }}
+              >
+                规则清台
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${rules.mode === "free-table" ? "active" : ""}`}
+                onClick={(event) => {
+                  event.currentTarget.blur();
+                  handleModeChange("free-table");
+                }}
+              >
+                自由摆球
+              </button>
+            </div>
+          </div>
+
+          <div className="toolbar-section">
+            <span className="toolbar-label">阵型</span>
+            <div className="segmented-toggle" role="group" aria-label="摆球阵型">
+              {RACK_PRESET_ORDER.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`seg-btn ${activePreset === preset ? "active" : ""}`}
+                  onClick={(event) => {
+                    event.currentTarget.blur();
+                    handleLoadPreset(preset);
+                  }}
+                >
+                  {RACK_PRESET_LABELS_ZH[preset]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="toolbar-section">
+            <span className="toolbar-label">残影 (T)</span>
+            <div className="segmented-toggle" role="group" aria-label="上一杆轨迹残影">
+              <button
+                type="button"
+                className={`seg-btn ${showShotTrail ? "active" : ""}`}
+                onClick={(event) => {
+                  event.currentTarget.blur();
+                  setShowShotTrail(true);
+                }}
+              >
+                开启
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${!showShotTrail ? "active" : ""}`}
+                onClick={(event) => {
+                  event.currentTarget.blur();
+                  setShowShotTrail(false);
+                }}
+              >
+                隐藏
+              </button>
+            </div>
+          </div>
+
+          <div className="toolbar-section">
             <span className="toolbar-label">辅助线 (G)</span>
             <div className="segmented-toggle" role="group" aria-label="辅助线档位">
               {GUIDELINE_OPTIONS.map((opt) => (
@@ -1188,7 +1739,10 @@ export function App() {
                   key={opt.value}
                   type="button"
                   className={`seg-btn ${guidelineLevel === opt.value ? "active" : ""}`}
-                  onClick={() => handleGuidelineChange(opt.value)}
+                  onClick={(event) => {
+                    event.currentTarget.blur();
+                    handleGuidelineChange(opt.value);
+                  }}
                   title="切换辅助线档位（快捷键 G）"
                 >
                   {opt.label}
@@ -1198,28 +1752,30 @@ export function App() {
           </div>
 
           <div className="toolbar-section">
-            <span className="toolbar-label">母球样式</span>
+            <span className="toolbar-label">母球</span>
             <div className="segmented-toggle" role="group" aria-label="母球样式">
               <button
                 type="button"
                 className={`seg-btn ${cueBallStyle === "classic" ? "active" : ""}`}
-                onClick={() => setCueBallStyle("classic")}
+                onClick={(event) => {
+                  event.currentTarget.blur();
+                  setCueBallStyle("classic");
+                }}
               >
-                纯白母球
+                纯白
               </button>
               <button
                 type="button"
                 className={`seg-btn ${cueBallStyle === "pro-cup" ? "active" : ""}`}
-                onClick={() => setCueBallStyle("pro-cup")}
+                onClick={(event) => {
+                  event.currentTarget.blur();
+                  setCueBallStyle("pro-cup");
+                }}
               >
-                6红点训练球
+                6红点
               </button>
             </div>
           </div>
-
-          <span className="toolbar-shortcuts">
-            数字键 2~7 手动指球 · 滚轮/←→ 微调 0.02° · Z 放大 · Space 快进
-          </span>
         </div>
       )}
 
@@ -1229,8 +1785,31 @@ export function App() {
           className={`snooker-canvas ${canvasCursorClass}`}
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onContextMenu={(event) => event.preventDefault()}
         />
+
+        {rules.mode === "free-table" && phase === "AIMING" && pottedTrayItems.length > 0 && (
+          <aside className="pocket-tray" aria-label="已落袋球槽（拖回台面）">
+            <span className="pocket-tray-label">球槽（按住拖上台）</span>
+            <div className="pocket-tray-balls">
+              {pottedTrayItems.map((item) => (
+                <button
+                  key={item.kind}
+                  type="button"
+                  className="tray-ball-chip"
+                  onPointerDown={(event) => handleTrayBallPointerDown(item, event)}
+                  title={`按住将${item.label}拖回台面`}
+                >
+                  <span className={`ball-dot ${item.kind}`} />
+                  {item.label}
+                  {item.count > 1 ? ` ×${item.count}` : ""}
+                </button>
+              ))}
+            </div>
+          </aside>
+        )}
 
         {phase === "FOUL_DECISION" && rules.pendingFoulDecision && rules.lastOutcome && (
           <section className="foul-decision-panel" role="dialog" aria-label="犯规决策面板">

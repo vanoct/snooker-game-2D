@@ -39,6 +39,12 @@ export interface AimVisualState {
   readonly preview: AimPreview | null;
 }
 
+export interface FreeTableDragVisual {
+  readonly ballId: number;
+  readonly ballKind: BallKind;
+  readonly preview: CuePlacementPreview;
+}
+
 export interface RuleVisualState {
   readonly placementPreview: CuePlacementPreview | null;
   readonly highlightedColor: {
@@ -50,6 +56,8 @@ export interface RuleVisualState {
     readonly nominatedId: number | null;
     readonly ballOnPoints: number;
   } | null;
+  readonly dragPlacement?: FreeTableDragVisual | null;
+  readonly showShotTrail?: boolean;
 }
 
 const BALL_COLORS: Record<
@@ -1542,6 +1550,128 @@ function drawFreeBallOverlay(
   ctx.restore();
 }
 
+function drawShotTrails(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  snapshot: SessionSnapshot,
+  cameraZoom: number,
+): void {
+  if (snapshot.lastShotTrail.length === 0) {
+    return;
+  }
+
+  const invZoom = 1 / Math.max(1, cameraZoom);
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  for (const trail of snapshot.lastShotTrail) {
+    if (trail.points.length < 2) {
+      continue;
+    }
+
+    const isCue = trail.ballKind === "cue";
+    const palette = BALL_COLORS[trail.ballKind];
+    const startCanvas = worldToCanvas(trail.points[0].x, trail.points[0].y, vp);
+
+    ctx.beginPath();
+    ctx.moveTo(startCanvas.x, startCanvas.y);
+    for (let i = 1; i < trail.points.length; i++) {
+      const pt = worldToCanvas(trail.points[i].x, trail.points[i].y, vp);
+      ctx.lineTo(pt.x, pt.y);
+    }
+
+    ctx.globalAlpha = isCue ? 0.62 : 0.56;
+    ctx.strokeStyle = isCue ? "#fef9c3" : palette.highlight;
+    ctx.lineWidth = (isCue ? 2.0 : 1.65) * invZoom;
+    ctx.setLineDash(isCue ? [6 * invZoom, 4 * invZoom] : [4.5 * invZoom, 3.8 * invZoom]);
+    ctx.stroke();
+
+    // Small hollow origin ring showing where the ball stood before the shot
+    ctx.setLineDash([]);
+    ctx.globalAlpha = isCue ? 0.52 : 0.45;
+    ctx.beginPath();
+    ctx.arc(startCanvas.x, startCanvas.y, Math.max(2.5, 4.2 * invZoom), 0, Math.PI * 2);
+    ctx.lineWidth = 1.2 * invZoom;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawFreeTableDragOverlay(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  snapshot: SessionSnapshot,
+  drag: FreeTableDragVisual,
+  radiusPx: number,
+  cueBallStyle: CueBallStyle,
+): void {
+  const { preview, ballKind } = drag;
+
+  ctx.save();
+  // Highlight any blocking balls when dragged position overlaps (< 2R + 0.5mm)
+  if (!preview.isValid && preview.blockingBallIds.length > 0) {
+    for (const blockId of preview.blockingBallIds) {
+      const blocker = snapshot.balls.find((b) => b.id === blockId && !b.potted);
+      if (!blocker) continue;
+      const bp = worldToCanvas(blocker.x, blocker.y, vp);
+      ctx.beginPath();
+      ctx.arc(bp.x, bp.y, radiusPx + 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(239, 68, 68, 0.88)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  const pos = worldToCanvas(preview.x, preview.y, vp);
+  if (preview.isValid) {
+    const ghostBall: BallSnapshot = {
+      id: drag.ballId,
+      kind: ballKind,
+      points: 0,
+      x: preview.x,
+      y: preview.y,
+      vx: 0,
+      vy: 0,
+      omegaX: 0,
+      omegaY: 0,
+      omegaZ: 0,
+      quat: { w: 1, x: 0, y: 0, z: 0 },
+      potted: false,
+    };
+    ctx.globalAlpha = 0.85;
+    drawBall(ctx, ghostBall, radiusPx, vp, cueBallStyle);
+    ctx.globalAlpha = 1;
+
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radiusPx + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(74, 222, 128, 0.92)";
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radiusPx + 2, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(239, 68, 68, 0.36)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(239, 68, 68, 0.95)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    const cross = radiusPx * 0.48;
+    ctx.beginPath();
+    ctx.moveTo(pos.x - cross, pos.y - cross);
+    ctx.lineTo(pos.x + cross, pos.y + cross);
+    ctx.moveTo(pos.x + cross, pos.y - cross);
+    ctx.lineTo(pos.x - cross, pos.y + cross);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 export function renderTableFrame(
   ctx: CanvasRenderingContext2D,
   staticTableCanvas: HTMLCanvasElement,
@@ -1566,11 +1696,33 @@ export function renderTableFrame(
   ctx.drawImage(staticTableCanvas, 0, 0, vp.canvasWidth, vp.canvasHeight);
 
   const radiusPx = snapshot.table.ballRadius * vp.scale;
+  if (
+    ruleVisuals?.showShotTrail &&
+    snapshot.phase !== "SIMULATING" &&
+    snapshot.lastShotTrail.length > 0
+  ) {
+    drawShotTrails(ctx, vp, snapshot, camera?.zoom ?? 1);
+  }
+
   if (cushionImpacts.length > 0) {
     drawCushionImpacts(ctx, cushionImpacts, snapshot, radiusPx, vp, nowMs);
   }
 
+  const draggingBallId = ruleVisuals?.dragPlacement?.ballId ?? null;
   for (const ball of snapshot.balls) {
+    if (draggingBallId !== null && ball.id === draggingBallId && !ball.potted) {
+      // Draw subtle original-position anchor ring while dragging this ball in free-table mode
+      const origPos = worldToCanvas(ball.x, ball.y, vp);
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(origPos.x, origPos.y, radiusPx, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
     drawBall(ctx, ball, radiusPx, vp, cueBallStyle);
   }
 
@@ -1585,10 +1737,22 @@ export function renderTableFrame(
     );
   }
 
+  if (snapshot.phase === "AIMING" && ruleVisuals?.dragPlacement) {
+    drawFreeTableDragOverlay(
+      ctx,
+      vp,
+      snapshot,
+      ruleVisuals.dragPlacement,
+      radiusPx,
+      cueBallStyle,
+    );
+  }
+
   const awaitingFreeBallNomination =
     snapshot.rules.isFreeBallActive && snapshot.rules.freeBallBallId === null;
+  const isDraggingBall = Boolean(ruleVisuals?.dragPlacement);
 
-  if (snapshot.phase === "AIMING" && ruleVisuals?.freeBall) {
+  if (snapshot.phase === "AIMING" && !isDraggingBall && ruleVisuals?.freeBall) {
     drawFreeBallOverlay(
       ctx,
       vp,
@@ -1597,7 +1761,7 @@ export function renderTableFrame(
       radiusPx,
       camera?.zoom ?? 1,
     );
-  } else if (snapshot.phase === "AIMING" && ruleVisuals?.highlightedColor) {
+  } else if (snapshot.phase === "AIMING" && !isDraggingBall && ruleVisuals?.highlightedColor) {
     drawColorTargetHighlight(
       ctx,
       vp,
@@ -1608,7 +1772,7 @@ export function renderTableFrame(
     );
   }
 
-  if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination) {
+  if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination && !isDraggingBall) {
     const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
     if (cueBall) {
       drawCueAndAim(ctx, cueBall, radiusPx, vp, aim, camera?.zoom ?? 1);
@@ -1617,7 +1781,13 @@ export function renderTableFrame(
   ctx.restore();
 
   // Synced magnified target pocket inset while Z-loupe is active during AIMING
-  if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination && camera && camera.zoom > 1.15) {
+  if (
+    snapshot.phase === "AIMING" &&
+    !awaitingFreeBallNomination &&
+    !isDraggingBall &&
+    camera &&
+    camera.zoom > 1.15
+  ) {
     drawPocketLoupeInset(ctx, staticTableCanvas, vp, snapshot, aim, cueBallStyle);
   }
 

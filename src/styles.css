@@ -69,6 +69,25 @@ body,
   color: #7ee2b0;
 }
 
+.mode-badge-btn {
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mode-badge-btn:hover {
+  background: rgba(21, 128, 79, 0.38);
+}
+
+.mode-badge-btn.is-free-table {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.mode-badge-btn.is-free-table:hover {
+  background: rgba(14, 165, 233, 0.34);
+}
+
 .status-group {
   display: flex;
   align-items: center;
@@ -99,6 +118,39 @@ body,
   background: rgba(16, 185, 129, 0.22);
   border-color: rgba(52, 211, 153, 0.65);
   color: #a7f3d0;
+}
+
+.ball-on-pill.is-free-table-pill {
+  background: rgba(14, 165, 233, 0.18);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+
+.undo-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.undo-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.undo-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.ball-dot.cue {
+  background: #fbf8f0;
+  border: 1px solid #94a3b8;
 }
 
 .ball-dot {
@@ -268,10 +320,10 @@ body,
 .collapsible-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  height: 38px;
-  padding: 0 16px;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  min-height: 38px;
+  padding: 4px 16px;
   background: rgba(13, 20, 26, 0.94);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
@@ -514,6 +566,64 @@ body,
   background: rgba(16, 185, 129, 0.3);
   border-color: rgba(52, 211, 153, 0.85);
   color: #ecfdf5;
+}
+
+.pocket-tray {
+  position: absolute;
+  left: 16px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100% - 220px);
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: rgba(10, 16, 22, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(8px);
+  z-index: 5;
+}
+
+.pocket-tray-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.pocket-tray-balls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tray-ball-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.tray-ball-chip:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
+.tray-ball-chip:active {
+  cursor: grabbing;
 }
 
 .stage-notice {
