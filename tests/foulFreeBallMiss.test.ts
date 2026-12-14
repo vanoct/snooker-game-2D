@@ -12,6 +12,44 @@ describe("T5 Compound fouls, Free Ball swept-capsule detection, and Miss rollbac
     const ux = (topRightX - tX) / len;
     const uy = (0 - tY) / len;
 
+    // First pot red #1 legally to build a non-zero break (currentBreak = 1), then on the unnominated
+    // any-color turn strike red #2 first and plant black #21 into top-left pocket -> must report BOTH
+    // reasons, award 7-point penalty, reset break from 1 -> 0, and respot black.
+    const r = STANDARD_TABLE_DIMENSIONS.ballRadius;
+    const anyColorBreakSession = createPracticeSession({
+      seed: 104,
+      mode: "rule-break",
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: tX - ux * 0.42, y: tY - uy * 0.42 },
+        { id: 1, kind: "red", points: 1, x: tX - ux * 0.22, y: tY - uy * 0.22 },
+        { id: 2, kind: "red", points: 1, x: 0.28, y: 0.28 },
+        { id: 21, kind: "black", points: 7, x: 0.16, y: 0.16 },
+      ],
+    });
+    anyColorBreakSession.strike({ angleRad: Math.atan2(uy, ux), power: 0.35, tipOffset: { x: 0, y: -0.35 } });
+    const afterRedPot = anyColorBreakSession.runUntilSettled();
+    expect(afterRedPot.rules.currentBreak).toBe(1);
+    expect(afterRedPot.rules.ballOn).toEqual({ kind: "any-color" });
+
+    const cueNow = afterRedPot.balls.find((b) => b.kind === "cue")!;
+    const red2 = afterRedPot.balls.find((b) => b.id === 2)!;
+    const blk21 = afterRedPot.balls.find((b) => b.id === 21)!;
+    const plantDx = blk21.x - red2.x;
+    const plantDy = blk21.y - red2.y;
+    const plantDist = Math.hypot(plantDx, plantDy);
+    const redGhostX = red2.x - (plantDx / plantDist) * (2 * r);
+    const redGhostY = red2.y - (plantDy / plantDist) * (2 * r);
+    anyColorBreakSession.strike({
+      angleRad: Math.atan2(redGhostY - cueNow.y, redGhostX - cueNow.x),
+      power: 0.65,
+    });
+    const afterAnyColorCompound = anyColorBreakSession.runUntilSettled();
+    expect(afterAnyColorCompound.rules.lastOutcome?.isFoul).toBe(true);
+    expect(afterAnyColorCompound.rules.lastOutcome?.foulPoints).toBe(7);
+    expect(afterAnyColorCompound.rules.lastOutcome?.foulReasons.length).toBeGreaterThanOrEqual(2);
+    expect(afterAnyColorCompound.rules.currentBreak).toBe(0);
+    expect(afterAnyColorCompound.balls.find((b) => b.id === 21)!.potted).toBe(false);
+
     // On a red turn, cue ball strikes black first, pots black AND follows into top-right pocket (in-off)
     const session = createPracticeSession({
       seed: 101,
@@ -106,6 +144,19 @@ describe("T5 Compound fouls, Free Ball swept-capsule detection, and Miss rollbac
     ]);
     expect(multiTargetSnap.phase).toBe("FOUL_DECISION");
     expect(multiTargetSnap.rules.pendingFoulDecision?.canTakeFreeBall).toBe(false);
+
+    // Case 4: Obstacle sits beside a very close target red (dist = 2.02R): clear of target (2.13R),
+    // clear of straight Ghost Ball target - 2R*u (2.26R), and clear of both grazing edges (2.02R),
+    // yet closer than 2R (1.95R) to the trailing [gCenter, target] segment -> MUST NOT be snookered!
+    const cueFinalX = clearSnap.balls.find((b) => b.kind === "cue")!.x;
+    const closeTargetX = cueFinalX - 2.02 * r;
+    const closeSideSnap = triggerNoHitFoul([
+      { id: 0, kind: "cue", points: 0, x: 1.0, y: 0.889 },
+      { id: 1, kind: "red", points: 1, x: closeTargetX, y: 0.889 },
+      { id: 19, kind: "blue", points: 5, x: closeTargetX + 0.85 * r, y: 0.889 + 1.95 * r },
+    ]);
+    expect(closeSideSnap.phase).toBe("FOUL_DECISION");
+    expect(closeSideSnap.rules.pendingFoulDecision?.canTakeFreeBall).toBe(false);
   });
 
   it("locks striking after enabling Free Ball until explicit non-target nomination, scores potted Free Ball as Ball On value, respots it, and switches to any-color", () => {
@@ -121,18 +172,6 @@ describe("T5 Compound fouls, Free Ball swept-capsule detection, and Miss rollbac
     // Put cue right behind black (which is lined up for top-right pocket), while the only red is completely snookered behind blue!
     const cueStartX = bX - bux * 0.28;
     const cueStartY = bY - buy * 0.28;
-    const session = createPracticeSession({
-      seed: 300,
-      mode: "rule-break",
-      initialBalls: [
-        { id: 0, kind: "cue", points: 0, x: cueStartX, y: cueStartY },
-        { id: 21, kind: "black", points: 7, x: bX, y: bY },
-        // Red snookered straight behind blue relative to cue
-        { id: 19, kind: "blue", points: 5, x: 2.0, y: 0.889 },
-        { id: 1, kind: "red", points: 1, x: 1.0, y: 1.25 },
-      ],
-    });
-    // Place blue directly on the segment between cueStart and red so red is strictly snookered after a tiny foul nudge!
     const redX = 1.0;
     const redY = 1.25;
     const midBlueX = (cueStartX - 0.04 + redX) * 0.5;
@@ -148,8 +187,6 @@ describe("T5 Compound fouls, Free Ball swept-capsule detection, and Miss rollbac
         { id: 1, kind: "red", points: 1, x: redX, y: redY },
       ],
     });
-    expect(session.getSnapshot().balls.length).toBe(4);
-    expect(r).toBeGreaterThan(0);
 
     // Trigger no-hit foul by nudging slightly left -> cue stops near cueStartX, snookered from red by blue
     fbSession.strike({ angleRad: Math.PI, power: 0.01 });

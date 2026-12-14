@@ -2,7 +2,7 @@ import { getTableSpots } from "../core/config";
 import { buildTableGeometry } from "../core/pockets";
 import { createSeededRng } from "../core/prng";
 import { rotateVectorByQuat } from "../core/quat";
-import { COLOR_LABELS_ZH, COLOR_POINTS } from "../core/rules";
+import { ballKindLabelZh, COLOR_LABELS_ZH, COLOR_POINTS } from "../core/rules";
 import type {
   AimPreview,
   BallKind,
@@ -1388,6 +1388,43 @@ function drawDZonePlacementOverlay(
   ctx.restore();
 }
 
+function drawBallBadge(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  centerX: number,
+  centerY: number,
+  ringR: number,
+  invZoom: number,
+  label: string,
+  fillStyle: string,
+  strokeStyle: string,
+  textColor: string,
+): void {
+  const fontSize = Math.max(9, 11 * invZoom);
+  ctx.font = `600 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+  const textW = ctx.measureText(label).width;
+  const padX = 6 * invZoom;
+  const boxW = textW + padX * 2;
+  const boxH = 18 * invZoom;
+  const boxX = centerX - boxW * 0.5;
+  const preferAbove = centerY - ringR - boxH - 5 * invZoom >= vp.playTop - vp.cushionThickness;
+  const boxY = preferAbove
+    ? centerY - ringR - boxH - 5 * invZoom
+    : centerY + ringR + 5 * invZoom;
+
+  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 5 * invZoom);
+  ctx.fillStyle = fillStyle;
+  ctx.fill();
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = 1.15 * invZoom;
+  ctx.stroke();
+
+  ctx.fillStyle = textColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, centerX, boxY + boxH * 0.5);
+}
+
 function drawColorTargetHighlight(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
@@ -1422,7 +1459,6 @@ function drawColorTargetHighlight(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Compact crisp badge above the locked colour ball
   const prefix =
     highlighted.source === "manual"
       ? "指球"
@@ -1430,32 +1466,20 @@ function drawColorTargetHighlight(
         ? "锁定"
         : "清彩";
   const label = `${prefix} · ${COLOR_LABELS_ZH[highlighted.color]}(${COLOR_POINTS[highlighted.color]})`;
-  const fontSize = Math.max(9, 11 * invZoom);
-  ctx.font = `600 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
-  const textW = ctx.measureText(label).width;
-  const padX = 6 * invZoom;
-  const boxW = textW + padX * 2;
-  const boxH = 18 * invZoom;
-  const boxX = pos.x - boxW * 0.5;
-  const preferAbove = pos.y - ringR - boxH - 5 * invZoom >= vp.playTop - vp.cushionThickness;
-  const boxY = preferAbove
-    ? pos.y - ringR - boxH - 5 * invZoom
-    : pos.y + ringR + 5 * invZoom;
-
-  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 5 * invZoom);
-  ctx.fillStyle = "rgba(8, 13, 17, 0.88)";
-  ctx.fill();
-  ctx.strokeStyle =
+  drawBallBadge(
+    ctx,
+    vp,
+    pos.x,
+    pos.y,
+    ringR,
+    invZoom,
+    label,
+    "rgba(8, 13, 17, 0.88)",
     highlighted.source === "clearance"
       ? "rgba(56, 189, 248, 0.7)"
-      : "rgba(250, 204, 21, 0.75)";
-  ctx.lineWidth = 1.1 * invZoom;
-  ctx.stroke();
-
-  ctx.fillStyle = highlighted.source === "clearance" ? "#bae6fd" : "#fef08a";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, pos.x, boxY + boxH * 0.5);
+      : "rgba(250, 204, 21, 0.75)",
+    highlighted.source === "clearance" ? "#bae6fd" : "#fef08a",
+  );
   ctx.restore();
 }
 
@@ -1500,31 +1524,19 @@ function drawFreeBallOverlay(
 
     if (isSelected) {
       ctx.setLineDash([]);
-      const ballLabel = ball.kind === "red" ? "红球" : COLOR_LABELS_ZH[ball.kind as ColorBallKind];
-      const label = `自由球 · ${ballLabel} (按${freeBall.ballOnPoints}分)`;
-      const fontSize = Math.max(9, 11 * invZoom);
-      ctx.font = `600 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
-      const textW = ctx.measureText(label).width;
-      const padX = 6 * invZoom;
-      const boxW = textW + padX * 2;
-      const boxH = 18 * invZoom;
-      const boxX = pos.x - boxW * 0.5;
-      const preferAbove = pos.y - ringR - boxH - 5 * invZoom >= vp.playTop - vp.cushionThickness;
-      const boxY = preferAbove
-        ? pos.y - ringR - boxH - 5 * invZoom
-        : pos.y + ringR + 5 * invZoom;
-
-      drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 5 * invZoom);
-      ctx.fillStyle = "rgba(6, 28, 22, 0.92)";
-      ctx.fill();
-      ctx.strokeStyle = "rgba(52, 211, 153, 0.85)";
-      ctx.lineWidth = 1.2 * invZoom;
-      ctx.stroke();
-
-      ctx.fillStyle = "#a7f3d0";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, pos.x, boxY + boxH * 0.5);
+      const label = `自由球 · ${ballKindLabelZh(ball.kind)} (按${freeBall.ballOnPoints}分)`;
+      drawBallBadge(
+        ctx,
+        vp,
+        pos.x,
+        pos.y,
+        ringR,
+        invZoom,
+        label,
+        "rgba(6, 28, 22, 0.92)",
+        "rgba(52, 211, 153, 0.85)",
+        "#a7f3d0",
+      );
     }
   }
   ctx.restore();

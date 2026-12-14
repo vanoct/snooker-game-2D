@@ -63,6 +63,18 @@ export function ballKindPoints(kind: BallKind): number {
   return COLOR_POINTS[kind];
 }
 
+export function ballKindLabelZh(kind: BallKind): string {
+  if (kind === "red") return "红球";
+  if (kind === "cue") return "母球";
+  return COLOR_LABELS_ZH[kind];
+}
+
+export function ballOnBasePoints(ballOn: BallOn, targetColor: ColorBallKind | null = null): number {
+  if (ballOn.kind === "red") return 1;
+  if (ballOn.kind === "color") return COLOR_POINTS[ballOn.color];
+  return targetColor !== null ? COLOR_POINTS[targetColor] : 4;
+}
+
 export function isBallLegalOn(ball: Pick<BallState, "kind">, ballOn: BallOn): boolean {
   if (ball.kind === "cue") {
     return false;
@@ -131,13 +143,15 @@ function isTargetBallFullyVisible(
   const gLeftY = cue.y + tangentLen * (cosA * uy + sinA * py);
   const gRightX = cue.x + tangentLen * (cosA * ux - sinA * px);
   const gRightY = cue.y + tangentLen * (cosA * uy - sinA * py);
+  const gCenterX = target.x - ux * twoR;
+  const gCenterY = target.y - uy * twoR;
 
   const capsuleRadius = twoR - 1e-5;
   for (const obs of obstructingBalls) {
     if (
       segmentPointDistance(cue.x, cue.y, gLeftX, gLeftY, obs.x, obs.y) < capsuleRadius ||
       segmentPointDistance(cue.x, cue.y, gRightX, gRightY, obs.x, obs.y) < capsuleRadius ||
-      segmentPointDistance(cue.x, cue.y, target.x, target.y, obs.x, obs.y) < capsuleRadius
+      segmentPointDistance(cue.x, cue.y, gCenterX, gCenterY, obs.x, obs.y) < capsuleRadius
     ) {
       return false;
     }
@@ -506,14 +520,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     }
   };
 
-  const ballOnValue =
-    ballOn.kind === "red"
-      ? 1
-      : ballOn.kind === "color"
-        ? COLOR_POINTS[ballOn.color]
-        : targetColorForShot !== null
-          ? COLOR_POINTS[targetColorForShot]
-          : 4;
+  const ballOnValue = ballOnBasePoints(ballOn, targetColorForShot);
   raisePenalty(ballOnValue);
 
   if (cuePotted) {
@@ -528,10 +535,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
       firstBallHit.id === freeBallObj.id || isBallLegalOn(firstBallHit, ballOn);
     if (!hitFreeOrLegal) {
       missedBallOn = true;
-      const hitLabel =
-        firstBallHit.kind === "red"
-          ? "红球"
-          : COLOR_LABELS_ZH[firstBallHit.kind as ColorBallKind];
+      const hitLabel = ballKindLabelZh(firstBallHit.kind);
       const fbLabel = isColorBall(freeBallObj.kind)
         ? COLOR_LABELS_ZH[freeBallObj.kind]
         : "自由球";
@@ -543,7 +547,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     if (ballOn.kind === "red") {
       if (firstKind !== "red") {
         missedBallOn = true;
-        foulReasons.push(`应先击打红球，误撞${COLOR_LABELS_ZH[firstKind as ColorBallKind]}`);
+        foulReasons.push(`应先击打红球，误撞${ballKindLabelZh(firstKind)}`);
         raisePenalty(ballKindPoints(firstKind));
       }
     } else if (ballOn.kind === "any-color") {
@@ -553,15 +557,14 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
       } else if (targetColorForShot !== null && firstKind !== targetColorForShot) {
         missedBallOn = true;
         foulReasons.push(
-          `已指${COLOR_LABELS_ZH[targetColorForShot]}，误先撞${COLOR_LABELS_ZH[firstKind as ColorBallKind]}`,
+          `已指${COLOR_LABELS_ZH[targetColorForShot]}，误先撞${ballKindLabelZh(firstKind)}`,
         );
         raisePenalty(ballKindPoints(firstKind));
       }
     } else {
       if (firstKind !== ballOn.color) {
         missedBallOn = true;
-        const hitLabel = firstKind === "red" ? "红球" : COLOR_LABELS_ZH[firstKind as ColorBallKind];
-        foulReasons.push(`应先击打${COLOR_LABELS_ZH[ballOn.color]}，误撞${hitLabel}`);
+        foulReasons.push(`应先击打${COLOR_LABELS_ZH[ballOn.color]}，误撞${ballKindLabelZh(firstKind)}`);
         raisePenalty(ballKindPoints(firstKind));
       }
     }
@@ -573,8 +576,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
       if (p.kind === "cue" || p.id === freeBallObj.id || isBallLegalOn(p, ballOn)) {
         continue;
       }
-      const pLabel = p.kind === "red" ? "红球" : COLOR_LABELS_ZH[p.kind as ColorBallKind];
-      foulReasons.push(`自由球回合误进非目标球${pLabel}`);
+      foulReasons.push(`自由球回合误进非目标球${ballKindLabelZh(p.kind)}`);
       raisePenalty(p.points);
     }
   } else if (ballOn.kind === "red") {
@@ -594,7 +596,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
       for (const c of pottedColors) {
         raisePenalty(c.points);
       }
-    } else if (pottedColors.length === 1 && allowedColor !== null && pottedColors[0].kind !== allowedColor) {
+    } else if (pottedColors.length === 1 && (allowedColor === null || pottedColors[0].kind !== allowedColor)) {
       foulReasons.push(`误进非目标彩球${COLOR_LABELS_ZH[pottedColors[0].kind]}`);
       raisePenalty(pottedColors[0].points);
     }

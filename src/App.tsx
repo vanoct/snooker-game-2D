@@ -3,6 +3,8 @@ import { createSnookerSoundEngine, type SnookerSoundEngine } from "./audio/sound
 import { CueTipControl } from "./components/CueTipControl";
 import { createPracticeSession } from "./core/practiceSession";
 import {
+  ballKindLabelZh,
+  ballOnBasePoints,
   COLOR_LABELS_ZH,
   COLOR_POINTS,
   findDefaultDZonePlacement,
@@ -89,18 +91,6 @@ interface FreeBallOption {
   readonly id: number;
   readonly kind: BallKind;
   readonly label: string;
-}
-
-function ballKindLabelZh(kind: BallKind): string {
-  if (kind === "red") return "红球";
-  if (kind === "cue") return "母球";
-  return COLOR_LABELS_ZH[kind];
-}
-
-function ballOnValuePoints(rules: RuleState): number {
-  if (rules.ballOn.kind === "red") return 1;
-  if (rules.ballOn.kind === "color") return COLOR_POINTS[rules.ballOn.color];
-  return 4;
 }
 
 function resolveHighlightedColor(
@@ -669,7 +659,7 @@ export function App() {
               ? {
                   eligibleIds: getEligibleFreeBallIds(snapshot.balls, snapshot.rules.ballOn),
                   nominatedId: snapshot.rules.freeBallBallId,
-                  ballOnPoints: ballOnValuePoints(snapshot.rules),
+                  ballOnPoints: ballOnBasePoints(snapshot.rules.ballOn),
                 }
               : null,
         };
@@ -1006,7 +996,7 @@ export function App() {
     rules.isFreeBallActive && rules.freeBallBallId !== null
       ? (freeBallOptions.find((opt) => opt.id === rules.freeBallBallId) ?? null)
       : null;
-  const currentBallOnPoints = ballOnValuePoints(rules);
+  const currentBallOnPoints = ballOnBasePoints(rules.ballOn);
 
   const ballOnLabel =
     phase === "FRAME_OVER"

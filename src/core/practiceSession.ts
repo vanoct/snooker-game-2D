@@ -106,26 +106,8 @@ export function createPracticeSession(
     }
   }
 
-  let cachedRules: RuleState = Object.freeze({
-    mode,
-    ballOn,
-    nominatedColor,
-    nominationSource,
-    frameScore,
-    opponentScore,
-    currentBreak,
-    highestBreak,
-    remainingPoints: computeRemainingPoints(balls, ballOn, phase, isRespottedBlack),
-    redsRemaining: balls.filter((b) => b.kind === "red" && !b.potted).length,
-    isRespottedBlack,
-    isFreeBallActive,
-    freeBallBallId,
-    pendingFoulDecision,
-    lastOutcome,
-  });
-
-  const refreshCachedRules = (): void => {
-    cachedRules = Object.freeze({
+  const buildRuleState = (): RuleState =>
+    Object.freeze({
       mode,
       ballOn,
       nominatedColor,
@@ -142,6 +124,11 @@ export function createPracticeSession(
       pendingFoulDecision,
       lastOutcome,
     });
+
+  let cachedRules: RuleState = buildRuleState();
+
+  const refreshCachedRules = (): void => {
+    cachedRules = buildRuleState();
   };
 
   const getSnapshot = (): SessionSnapshot => ({
