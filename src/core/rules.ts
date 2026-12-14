@@ -1,9 +1,10 @@
-import { getTableSpots } from "./config";
+import { DEFAULT_PHYSICS_CONFIG, getTableSpots } from "./config";
 import type { TableGeometry } from "./pockets";
 import { IDENTITY_QUAT } from "./quat";
 import type {
   BallKind,
   BallOn,
+  BallPlacementPreview,
   BallState,
   ColorBallKind,
   CuePlacementPreview,
@@ -190,11 +191,38 @@ export function isSnookeredOnBallOn(
   return targets.every((target) => !isTargetBallFullyVisible(cue, target, obstacles, table.ballRadius));
 }
 
+const POCKET_PLACEMENT_EXTRA_CLEARANCE_METERS = 0.003;
+
+function pushOutOfCircle(
+  x: number,
+  y: number,
+  cx: number,
+  cy: number,
+  minDist: number,
+  fallbackX: number,
+  fallbackY: number,
+): { readonly x: number; readonly y: number } {
+  const dx = x - cx;
+  const dy = y - cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist >= minDist) {
+    return { x, y };
+  }
+  const pushX = dist > 1e-6 ? dx / dist : fallbackX - cx;
+  const pushY = dist > 1e-6 ? dy / dist : fallbackY - cy;
+  const pushLen = Math.hypot(pushX, pushY) || 1;
+  return {
+    x: cx + (pushX / pushLen) * minDist,
+    y: cy + (pushY / pushLen) * minDist,
+  };
+}
+
 export function clampToPlayableBounds(
   rawX: number,
   rawY: number,
   table: TableDimensions,
   geometry: TableGeometry,
+  pocketFallPullMargin: number = DEFAULT_PHYSICS_CONFIG.pocketFallPullMargin,
 ): { readonly x: number; readonly y: number } {
   const margin = table.ballRadius + 0.001;
   const minX = margin;
@@ -210,31 +238,14 @@ export function clampToPlayableBounds(
   // Keep dragged balls strictly outside curved pocket jaws and pocket drop pull zones
   for (let pass = 0; pass < 2; pass++) {
     for (const pocket of geometry.pockets) {
-      const minPocketDist = pocket.dropRadius + 0.028;
-      const dx = x - pocket.x;
-      const dy = y - pocket.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < minPocketDist) {
-        const pushX = dist > 1e-6 ? dx / dist : centerX - pocket.x;
-        const pushY = dist > 1e-6 ? dy / dist : centerY - pocket.y;
-        const pushLen = Math.hypot(pushX, pushY) || 1;
-        x = pocket.x + (pushX / pushLen) * minPocketDist;
-        y = pocket.y + (pushY / pushLen) * minPocketDist;
-      }
+      const minPocketDist =
+        pocket.dropRadius + pocketFallPullMargin + POCKET_PLACEMENT_EXTRA_CLEARANCE_METERS;
+      ({ x, y } = pushOutOfCircle(x, y, pocket.x, pocket.y, minPocketDist, centerX, centerY));
     }
 
     for (const jaw of geometry.jaws) {
       const minJawDist = jaw.radius + table.ballRadius + 0.001;
-      const dx = x - jaw.x;
-      const dy = y - jaw.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < minJawDist) {
-        const pushX = dist > 1e-6 ? dx / dist : centerX - jaw.x;
-        const pushY = dist > 1e-6 ? dy / dist : centerY - jaw.y;
-        const pushLen = Math.hypot(pushX, pushY) || 1;
-        x = jaw.x + (pushX / pushLen) * minJawDist;
-        y = jaw.y + (pushY / pushLen) * minJawDist;
-      }
+      ({ x, y } = pushOutOfCircle(x, y, jaw.x, jaw.y, minJawDist, centerX, centerY));
     }
 
     x = Math.min(maxX, Math.max(minX, x));
@@ -251,8 +262,9 @@ export function evaluateFreeTableBallPlacement(
   balls: readonly BallState[],
   table: TableDimensions,
   geometry: TableGeometry,
-): CuePlacementPreview {
-  const clamped = clampToPlayableBounds(rawX, rawY, table, geometry);
+  pocketFallPullMargin: number = DEFAULT_PHYSICS_CONFIG.pocketFallPullMargin,
+): BallPlacementPreview {
+  const clamped = clampToPlayableBounds(rawX, rawY, table, geometry, pocketFallPullMargin);
   const minDist = 2 * table.ballRadius + PLACEMENT_CLEARANCE_GAP_METERS;
   const blockingBallIds: number[] = [];
 

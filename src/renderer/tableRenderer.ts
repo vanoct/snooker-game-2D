@@ -1303,6 +1303,76 @@ function drawPocketLoupeInset(
   ctx.restore();
 }
 
+function drawPlacementPreviewBall(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  snapshot: SessionSnapshot,
+  preview: CuePlacementPreview,
+  ballId: number,
+  ballKind: BallKind,
+  radiusPx: number,
+  cueBallStyle: CueBallStyle,
+): void {
+  // Highlight any blocking balls when placement overlaps (< 2R + 0.5mm)
+  if (!preview.isValid && preview.blockingBallIds.length > 0) {
+    for (const blockId of preview.blockingBallIds) {
+      const blocker = snapshot.balls.find((b) => b.id === blockId && !b.potted);
+      if (!blocker) continue;
+      const bp = worldToCanvas(blocker.x, blocker.y, vp);
+      ctx.beginPath();
+      ctx.arc(bp.x, bp.y, radiusPx + 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(239, 68, 68, 0.88)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  const pos = worldToCanvas(preview.x, preview.y, vp);
+  if (preview.isValid) {
+    const ghostBall: BallSnapshot = {
+      id: ballId,
+      kind: ballKind,
+      points: 0,
+      x: preview.x,
+      y: preview.y,
+      vx: 0,
+      vy: 0,
+      omegaX: 0,
+      omegaY: 0,
+      omegaZ: 0,
+      quat: { w: 1, x: 0, y: 0, z: 0 },
+      potted: false,
+    };
+    ctx.globalAlpha = 0.84;
+    drawBall(ctx, ghostBall, radiusPx, vp, cueBallStyle);
+    ctx.globalAlpha = 1;
+
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radiusPx + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(74, 222, 128, 0.92)";
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radiusPx + 2, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(239, 68, 68, 0.36)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(239, 68, 68, 0.95)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    const cross = radiusPx * 0.48;
+    ctx.beginPath();
+    ctx.moveTo(pos.x - cross, pos.y - cross);
+    ctx.lineTo(pos.x + cross, pos.y + cross);
+    ctx.moveTo(pos.x + cross, pos.y - cross);
+    ctx.lineTo(pos.x - cross, pos.y + cross);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+}
+
 function drawDZonePlacementOverlay(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
@@ -1331,68 +1401,7 @@ function drawDZonePlacementOverlay(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // 2. Highlight any blocking balls when placement overlaps (< 2R + 0.5mm)
-  if (!preview.isValid && preview.blockingBallIds.length > 0) {
-    for (const blockId of preview.blockingBallIds) {
-      const blocker = snapshot.balls.find((b) => b.id === blockId && !b.potted);
-      if (!blocker) continue;
-      const bp = worldToCanvas(blocker.x, blocker.y, vp);
-      ctx.beginPath();
-      ctx.arc(bp.x, bp.y, radiusPx + 3.5, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-  }
-
-  const pos = worldToCanvas(preview.x, preview.y, vp);
-
-  // 3. Preview cue ball silhouette or red semi-transparent forbidden ring
-  if (preview.isValid) {
-    const ghostBall: BallSnapshot = {
-      id: 0,
-      kind: "cue",
-      points: 0,
-      x: preview.x,
-      y: preview.y,
-      vx: 0,
-      vy: 0,
-      omegaX: 0,
-      omegaY: 0,
-      omegaZ: 0,
-      quat: { w: 1, x: 0, y: 0, z: 0 },
-      potted: false,
-    };
-    ctx.globalAlpha = 0.82;
-    drawBall(ctx, ghostBall, radiusPx, vp, cueBallStyle);
-    ctx.globalAlpha = 1;
-
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, radiusPx + 4, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(74, 222, 128, 0.9)";
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-  } else {
-    // Red semi-transparent forbidden circle per spec AC#1
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, radiusPx + 2, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(239, 68, 68, 0.36)";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(239, 68, 68, 0.95)";
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-
-    const cross = radiusPx * 0.48;
-    ctx.beginPath();
-    ctx.moveTo(pos.x - cross, pos.y - cross);
-    ctx.lineTo(pos.x + cross, pos.y + cross);
-    ctx.moveTo(pos.x + cross, pos.y - cross);
-    ctx.lineTo(pos.x - cross, pos.y + cross);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
-
+  drawPlacementPreviewBall(ctx, vp, snapshot, preview, 0, "cue", radiusPx, cueBallStyle);
   ctx.restore();
 }
 
@@ -1607,68 +1616,17 @@ function drawFreeTableDragOverlay(
   radiusPx: number,
   cueBallStyle: CueBallStyle,
 ): void {
-  const { preview, ballKind } = drag;
-
   ctx.save();
-  // Highlight any blocking balls when dragged position overlaps (< 2R + 0.5mm)
-  if (!preview.isValid && preview.blockingBallIds.length > 0) {
-    for (const blockId of preview.blockingBallIds) {
-      const blocker = snapshot.balls.find((b) => b.id === blockId && !b.potted);
-      if (!blocker) continue;
-      const bp = worldToCanvas(blocker.x, blocker.y, vp);
-      ctx.beginPath();
-      ctx.arc(bp.x, bp.y, radiusPx + 3.5, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(239, 68, 68, 0.88)";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-  }
-
-  const pos = worldToCanvas(preview.x, preview.y, vp);
-  if (preview.isValid) {
-    const ghostBall: BallSnapshot = {
-      id: drag.ballId,
-      kind: ballKind,
-      points: 0,
-      x: preview.x,
-      y: preview.y,
-      vx: 0,
-      vy: 0,
-      omegaX: 0,
-      omegaY: 0,
-      omegaZ: 0,
-      quat: { w: 1, x: 0, y: 0, z: 0 },
-      potted: false,
-    };
-    ctx.globalAlpha = 0.85;
-    drawBall(ctx, ghostBall, radiusPx, vp, cueBallStyle);
-    ctx.globalAlpha = 1;
-
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, radiusPx + 4, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(74, 222, 128, 0.92)";
-    ctx.lineWidth = 1.9;
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, radiusPx + 2, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(239, 68, 68, 0.36)";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(239, 68, 68, 0.95)";
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-
-    const cross = radiusPx * 0.48;
-    ctx.beginPath();
-    ctx.moveTo(pos.x - cross, pos.y - cross);
-    ctx.lineTo(pos.x + cross, pos.y + cross);
-    ctx.moveTo(pos.x + cross, pos.y - cross);
-    ctx.lineTo(pos.x - cross, pos.y + cross);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
-
+  drawPlacementPreviewBall(
+    ctx,
+    vp,
+    snapshot,
+    drag.preview,
+    drag.ballId,
+    drag.ballKind,
+    radiusPx,
+    cueBallStyle,
+  );
   ctx.restore();
 }
 

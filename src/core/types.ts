@@ -216,12 +216,14 @@ export interface AimPreview {
   readonly hit: AimHit;
 }
 
-export interface CuePlacementPreview {
+export interface BallPlacementPreview {
   readonly x: number;
   readonly y: number;
   readonly isValid: boolean;
   readonly blockingBallIds: readonly number[];
 }
+
+export type CuePlacementPreview = BallPlacementPreview;
 
 export interface TrailPoint {
   readonly x: number;
@@ -317,7 +319,7 @@ export interface PracticeSession {
   computeAimPreview(angleRad: number): AimPreview | null;
   previewCueBallPlacement(x: number, y: number): CuePlacementPreview;
   placeCueBall(x: number, y: number): boolean;
-  previewBallPlacement(ballId: number, x: number, y: number): CuePlacementPreview;
+  previewBallPlacement(ballId: number, x: number, y: number): BallPlacementPreview;
   placeBall(ballId: number, x: number, y: number): boolean;
   nominateColor(color: ColorBallKind): boolean;
   nominateFreeBall(ballId: number): boolean;

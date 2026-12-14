@@ -445,9 +445,14 @@ export function App() {
     clearDragState();
     placementPreviewRef.current = null;
     cushionImpactsRef.current = [];
-    setIsAngleLocked(false);
 
     const { restoredShot, snapshot } = result;
+    const awaitingFreeBall =
+      snapshot.rules.mode === "rule-break" &&
+      snapshot.rules.isFreeBallActive &&
+      snapshot.rules.freeBallBallId === null;
+    const lockRestoredAngle = snapshot.phase === "AIMING" && !awaitingFreeBall;
+
     prevPhaseRef.current = snapshot.phase;
     tipOffsetRef.current = { ...restoredShot.tipOffset };
     setTipOffset({ ...restoredShot.tipOffset });
@@ -457,9 +462,10 @@ export function App() {
       ...aimRef.current,
       angleRad: restoredShot.angleRad,
       power: restoredShot.power,
-      isLocked: false,
-      preview: session.computeAimPreview(restoredShot.angleRad),
+      isLocked: lockRestoredAngle,
+      preview: lockRestoredAngle ? session.computeAimPreview(restoredShot.angleRad) : null,
     };
+    setIsAngleLocked(lockRestoredAngle);
     setAimAngleDegText(formatDegrees(restoredShot.angleRad));
     syncUiFromSnapshot(session);
   }, [clearDragState, syncUiFromSnapshot]);
@@ -1059,6 +1065,36 @@ export function App() {
       return;
     }
 
+    // Free Table mode: allow dragging any on-table ball even when the cue ball is currently potted
+    if (
+      snap.phase === "AIMING" &&
+      snap.rules.mode === "free-table" &&
+      event.button === 0 &&
+      !aimRef.current.isLocked
+    ) {
+      const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+      const pickRadius = snap.table.ballRadius * 1.45;
+      const hitBall = snap.balls.find(
+        (b) => !b.potted && Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
+      );
+      if (hitBall) {
+        soundEngineRef.current?.unlock();
+        const preview = session.previewBallPlacement(hitBall.id, hitBall.x, hitBall.y);
+        dragStateRef.current = {
+          ballId: hitBall.id,
+          ballKind: hitBall.kind,
+          startX: pointer.x,
+          startY: pointer.y,
+          fromTray: false,
+          isActive: false,
+          preview,
+        };
+        setIsDragValid(preview.isValid);
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+
     const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
     if (snap.phase !== "AIMING" || !cueActive) {
       return;
@@ -1076,30 +1112,6 @@ export function App() {
     }
 
     soundEngineRef.current?.unlock();
-
-    // Free Table mode: pressing an on-table ball initiates drag-to-place (with quick-click fallback)
-    if (snap.rules.mode === "free-table" && !aimRef.current.isLocked) {
-      const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-      const pickRadius = snap.table.ballRadius * 1.45;
-      const hitBall = snap.balls.find(
-        (b) => !b.potted && Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
-      );
-      if (hitBall) {
-        const preview = session.previewBallPlacement(hitBall.id, hitBall.x, hitBall.y);
-        dragStateRef.current = {
-          ballId: hitBall.id,
-          ballKind: hitBall.kind,
-          startX: pointer.x,
-          startY: pointer.y,
-          fromTray: false,
-          isActive: false,
-          preview,
-        };
-        setIsDragValid(preview.isValid);
-        event.currentTarget.setPointerCapture(event.pointerId);
-        return;
-      }
-    }
 
     // Free Ball turn: player MUST click an eligible non-target ball to nominate before aiming/striking,
     // and can click another eligible non-target ball before striking to switch nomination.
@@ -1185,6 +1197,26 @@ export function App() {
     syncUiFromSnapshot(session);
   };
 
+  const commitFreeTableDropAt = useCallback(
+    (ballId: number, pointerX: number, pointerY: number) => {
+      const session = sessionRef.current;
+      const vp = viewportRef.current;
+      if (!session || !vp) {
+        return;
+      }
+      const worldPos = screenToWorldWithCamera(pointerX, pointerY, vp, cameraRef.current);
+      const finalPreview = session.previewBallPlacement(ballId, worldPos.x, worldPos.y);
+      if (finalPreview.isValid && session.placeBall(ballId, finalPreview.x, finalPreview.y)) {
+        aimRef.current = {
+          ...aimRef.current,
+          preview: session.computeAimPreview(aimRef.current.angleRad),
+        };
+        syncUiFromSnapshot(session);
+      }
+    },
+    [syncUiFromSnapshot],
+  );
+
   const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragStateRef.current;
     if (!drag || drag.fromTray) {
@@ -1199,26 +1231,25 @@ export function App() {
     const pointer = getPointerCoords(event);
 
     if (drag.isActive) {
-      if (session && vp && pointer) {
-        const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-        const finalPreview = session.previewBallPlacement(drag.ballId, worldPos.x, worldPos.y);
-        if (finalPreview.isValid) {
-          session.placeBall(drag.ballId, finalPreview.x, finalPreview.y);
-          aimRef.current = {
-            ...aimRef.current,
-            preview: session.computeAimPreview(aimRef.current.angleRad),
-          };
-          syncUiFromSnapshot(session);
-        }
+      if (pointer) {
+        commitFreeTableDropAt(drag.ballId, pointer.x, pointer.y);
       }
       clearDragState();
       return;
     }
 
-    // Quick click on an object ball without dragging -> lock aim direction normally
+    // Quick click on an object ball without dragging -> lock aim direction normally (if cue is on table)
     const clickedBallKind = drag.ballKind;
     clearDragState();
-    if (session && vp && pointer && clickedBallKind !== "cue" && !aimRef.current.isLocked) {
+    const cueActive = session?.getSnapshot().balls.some((b) => b.kind === "cue" && !b.potted);
+    if (
+      session &&
+      vp &&
+      pointer &&
+      cueActive &&
+      clickedBallKind !== "cue" &&
+      !aimRef.current.isLocked
+    ) {
       const lockedAngle =
         computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad;
       updateAimAngle(lockedAngle);
@@ -1300,18 +1331,7 @@ export function App() {
           upEvent.clientY >= rect.top &&
           upEvent.clientY <= rect.bottom;
         if (insideCanvas) {
-          const px = upEvent.clientX - rect.left;
-          const py = upEvent.clientY - rect.top;
-          const worldPos = screenToWorldWithCamera(px, py, curVp, cameraRef.current);
-          const finalPreview = session.previewBallPlacement(curDrag.ballId, worldPos.x, worldPos.y);
-          if (finalPreview.isValid) {
-            session.placeBall(curDrag.ballId, finalPreview.x, finalPreview.y);
-            aimRef.current = {
-              ...aimRef.current,
-              preview: session.computeAimPreview(aimRef.current.angleRad),
-            };
-            syncUiFromSnapshot(session);
-          }
+          commitFreeTableDropAt(curDrag.ballId, upEvent.clientX - rect.left, upEvent.clientY - rect.top);
         }
       }
       clearDragState();
@@ -1417,7 +1437,10 @@ export function App() {
         : null;
 
   const awaitingFreeBallNomination =
-    phase === "AIMING" && rules.isFreeBallActive && rules.freeBallBallId === null;
+    rules.mode === "rule-break" &&
+    phase === "AIMING" &&
+    rules.isFreeBallActive &&
+    rules.freeBallBallId === null;
   const nominatedFreeBallOption =
     rules.isFreeBallActive && rules.freeBallBallId !== null
       ? (freeBallOptions.find((opt) => opt.id === rules.freeBallBallId) ?? null)
@@ -1811,7 +1834,10 @@ export function App() {
           </aside>
         )}
 
-        {phase === "FOUL_DECISION" && rules.pendingFoulDecision && rules.lastOutcome && (
+        {rules.mode === "rule-break" &&
+          phase === "FOUL_DECISION" &&
+          rules.pendingFoulDecision &&
+          rules.lastOutcome && (
           <section className="foul-decision-panel" role="dialog" aria-label="犯规决策面板">
             <div className="foul-decision-header">
               <span className="foul-decision-title">犯规判罚</span>
@@ -1865,7 +1891,7 @@ export function App() {
           </section>
         )}
 
-        {phase === "AIMING" && rules.isFreeBallActive && (
+        {rules.mode === "rule-break" && phase === "AIMING" && rules.isFreeBallActive && (
           <div className={`free-ball-bar ${awaitingFreeBallNomination ? "is-locked" : ""}`}>
             <span className="free-ball-bar-text">
               {awaitingFreeBallNomination

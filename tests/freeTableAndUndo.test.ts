@@ -268,4 +268,49 @@ describe("T6 Free Table mode, 5 Rack Presets, Multi-step Undo, and Shot Trail", 
     expect(redTrail!.points[0].x).toBeCloseTo(1.5, 6);
     expect(redTrail!.points[0].y).toBeCloseTo(0.889, 6);
   });
+
+  it("isolates cross-mode undo and mid-simulation mode switches from leaking rule or Free Ball state", () => {
+    // 1. Mid-simulation switch from free-table -> rule-break must NOT trigger a stale foul or broken Miss
+    const midRollSession = createPracticeSession({
+      seed: 606,
+      mode: "free-table",
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: 1.0, y: 0.889 },
+        { id: 1, kind: "red", points: 1, x: 2.8, y: 0.4 },
+        { id: 21, kind: "black", points: 7, x: 1.4, y: 0.889 },
+      ],
+    });
+    midRollSession.strike({ angleRad: 0, power: 0.4 });
+    midRollSession.step(0.05);
+    expect(midRollSession.getSnapshot().phase).toBe("SIMULATING");
+    midRollSession.setMode("rule-break");
+    const afterMidSwitch = midRollSession.runUntilSettled();
+    expect(afterMidSwitch.rules.mode).toBe("rule-break");
+    expect(afterMidSwitch.phase).toBe("AIMING");
+    expect(afterMidSwitch.rules.pendingFoulDecision).toBeNull();
+    expect(afterMidSwitch.rules.lastOutcome).toBeNull();
+
+    // 2. Cross-mode undo from rule-break Free Ball into free-table must NOT leak isFreeBallActive
+    const fbSession = createPracticeSession({
+      seed: 607,
+      mode: "rule-break",
+      preset: "snooker-escape",
+    });
+    // Trigger no-hit snooker foul -> enable Free Ball -> nominate yellow -> strike -> switch to free-table -> undo
+    fbSession.strike({ angleRad: Math.PI, power: 0.01 });
+    const foulSnap = fbSession.runUntilSettled();
+    expect(foulSnap.rules.pendingFoulDecision?.canTakeFreeBall).toBe(true);
+    expect(fbSession.resolveFoulDecision("free-ball")).toBe(true);
+    expect(fbSession.nominateFreeBall(16)).toBe(true);
+    fbSession.strike({ angleRad: Math.PI / 2, power: 0.25 });
+    fbSession.runUntilSettled();
+
+    fbSession.setMode("free-table");
+    const crossUndo = fbSession.undo();
+    expect(crossUndo).not.toBeNull();
+    expect(crossUndo!.snapshot.rules.mode).toBe("free-table");
+    expect(crossUndo!.snapshot.rules.isFreeBallActive).toBe(false);
+    expect(crossUndo!.snapshot.rules.freeBallBallId).toBeNull();
+    expect(crossUndo!.snapshot.rules.pendingFoulDecision).toBeNull();
+  });
 });
