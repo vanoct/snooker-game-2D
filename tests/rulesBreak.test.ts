@@ -60,16 +60,22 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
       ],
     });
 
-    // Fire cue ball directly into top-right pocket
+    // Fire cue ball directly into top-right pocket without hitting a red (no-hit + in-off foul)
     const angleToPocket = Math.atan2(0 - 0.22, STANDARD_TABLE_DIMENSIONS.width - 3.35);
     session.strike({ angleRad: angleToPocket, power: 0.55 });
     const after = session.runUntilSettled();
 
-    expect(after.phase).toBe("PLACING_CUE_BALL");
+    expect(after.phase).toBe("FOUL_DECISION");
+    expect(after.rules.pendingFoulDecision?.canCallMiss).toBe(true);
+    expect(after.rules.pendingFoulDecision?.nextPhaseOnContinue).toBe("PLACING_CUE_BALL");
     expect(after.rules.lastOutcome?.isFoul).toBe(true);
     expect(after.rules.lastOutcome?.foulPoints).toBeGreaterThanOrEqual(4);
     expect(after.rules.currentBreak).toBe(0);
     expect(after.rules.opponentScore).toBeGreaterThanOrEqual(4);
+
+    // Continuing after foul decision enters D-Zone cue-ball placement
+    expect(session.resolveFoulDecision("continue")).toBe(true);
+    expect(session.getSnapshot().phase).toBe("PLACING_CUE_BALL");
   });
 
   it("alternates red -> nominated colour (respot) -> red, tracking current break, highest break, and remaining points", () => {

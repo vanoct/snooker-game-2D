@@ -4,7 +4,21 @@ export type BallKind = "cue" | "red" | ColorBallKind;
 
 export type PracticeMode = "rule-break" | "free-table";
 
-export type SessionPhase = "PLACING_CUE_BALL" | "AIMING" | "SIMULATING" | "FRAME_OVER";
+export type SessionPhase =
+  | "PLACING_CUE_BALL"
+  | "AIMING"
+  | "SIMULATING"
+  | "FOUL_DECISION"
+  | "FRAME_OVER";
+
+export type FoulDecisionAction = "continue" | "miss" | "free-ball";
+
+export interface PendingFoulDecision {
+  readonly canCallMiss: boolean;
+  readonly canTakeFreeBall: boolean;
+  readonly nextPhaseOnContinue: "AIMING" | "PLACING_CUE_BALL";
+  readonly eligibleFreeBallIds: readonly number[];
+}
 
 export type BallOn =
   | { readonly kind: "red" }
@@ -226,6 +240,9 @@ export interface RuleState {
   readonly remainingPoints: number;
   readonly redsRemaining: number;
   readonly isRespottedBlack: boolean;
+  readonly isFreeBallActive: boolean;
+  readonly freeBallBallId: number | null;
+  readonly pendingFoulDecision: PendingFoulDecision | null;
   readonly lastOutcome: ShotRuleOutcome | null;
 }
 
@@ -265,6 +282,8 @@ export interface PracticeSession {
   previewCueBallPlacement(x: number, y: number): CuePlacementPreview;
   placeCueBall(x: number, y: number): boolean;
   nominateColor(color: ColorBallKind): boolean;
+  nominateFreeBall(ballId: number): boolean;
+  resolveFoulDecision(action: FoulDecisionAction): boolean;
   strike(shot: StrikeInput): void;
   step(dtSeconds: number, timeScale?: number): SessionSnapshot;
   runUntilSettled(maxSimSeconds?: number): SessionSnapshot;

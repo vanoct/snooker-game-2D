@@ -45,6 +45,11 @@ export interface RuleVisualState {
     readonly color: ColorBallKind;
     readonly source: "auto" | "manual" | "clearance";
   } | null;
+  readonly freeBall?: {
+    readonly eligibleIds: readonly number[];
+    readonly nominatedId: number | null;
+    readonly ballOnPoints: number;
+  } | null;
 }
 
 const BALL_COLORS: Record<
@@ -1454,6 +1459,77 @@ function drawColorTargetHighlight(
   ctx.restore();
 }
 
+function drawFreeBallOverlay(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  snapshot: SessionSnapshot,
+  freeBall: NonNullable<RuleVisualState["freeBall"]>,
+  radiusPx: number,
+  cameraZoom: number,
+): void {
+  const invZoom = 1 / Math.max(1, cameraZoom);
+  const awaitingNomination = freeBall.nominatedId === null;
+
+  ctx.save();
+  for (const ballId of freeBall.eligibleIds) {
+    const ball = snapshot.balls.find((b) => b.id === ballId && !b.potted);
+    if (!ball) {
+      continue;
+    }
+
+    const pos = worldToCanvas(ball.x, ball.y, vp);
+    const isSelected = ball.id === freeBall.nominatedId;
+    const ringR = radiusPx + (isSelected ? 5.5 : 4.2) * invZoom;
+
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+    if (isSelected) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.96)";
+      ctx.lineWidth = 2.6 * invZoom;
+    } else if (awaitingNomination) {
+      ctx.setLineDash([4.5 * invZoom, 3 * invZoom]);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.92)";
+      ctx.lineWidth = 2 * invZoom;
+    } else {
+      ctx.setLineDash([3.5 * invZoom, 3.5 * invZoom]);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.42)";
+      ctx.lineWidth = 1.4 * invZoom;
+    }
+    ctx.stroke();
+
+    if (isSelected) {
+      ctx.setLineDash([]);
+      const ballLabel = ball.kind === "red" ? "红球" : COLOR_LABELS_ZH[ball.kind as ColorBallKind];
+      const label = `自由球 · ${ballLabel} (按${freeBall.ballOnPoints}分)`;
+      const fontSize = Math.max(9, 11 * invZoom);
+      ctx.font = `600 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const textW = ctx.measureText(label).width;
+      const padX = 6 * invZoom;
+      const boxW = textW + padX * 2;
+      const boxH = 18 * invZoom;
+      const boxX = pos.x - boxW * 0.5;
+      const preferAbove = pos.y - ringR - boxH - 5 * invZoom >= vp.playTop - vp.cushionThickness;
+      const boxY = preferAbove
+        ? pos.y - ringR - boxH - 5 * invZoom
+        : pos.y + ringR + 5 * invZoom;
+
+      drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 5 * invZoom);
+      ctx.fillStyle = "rgba(6, 28, 22, 0.92)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.85)";
+      ctx.lineWidth = 1.2 * invZoom;
+      ctx.stroke();
+
+      ctx.fillStyle = "#a7f3d0";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, pos.x, boxY + boxH * 0.5);
+    }
+  }
+  ctx.restore();
+}
+
 export function renderTableFrame(
   ctx: CanvasRenderingContext2D,
   staticTableCanvas: HTMLCanvasElement,
@@ -1497,7 +1573,19 @@ export function renderTableFrame(
     );
   }
 
-  if (snapshot.phase === "AIMING" && ruleVisuals?.highlightedColor) {
+  const awaitingFreeBallNomination =
+    snapshot.rules.isFreeBallActive && snapshot.rules.freeBallBallId === null;
+
+  if (snapshot.phase === "AIMING" && ruleVisuals?.freeBall) {
+    drawFreeBallOverlay(
+      ctx,
+      vp,
+      snapshot,
+      ruleVisuals.freeBall,
+      radiusPx,
+      camera?.zoom ?? 1,
+    );
+  } else if (snapshot.phase === "AIMING" && ruleVisuals?.highlightedColor) {
     drawColorTargetHighlight(
       ctx,
       vp,
@@ -1508,7 +1596,7 @@ export function renderTableFrame(
     );
   }
 
-  if (snapshot.phase === "AIMING") {
+  if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination) {
     const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
     if (cueBall) {
       drawCueAndAim(ctx, cueBall, radiusPx, vp, aim, camera?.zoom ?? 1);
@@ -1517,7 +1605,7 @@ export function renderTableFrame(
   ctx.restore();
 
   // Synced magnified target pocket inset while Z-loupe is active during AIMING
-  if (snapshot.phase === "AIMING" && camera && camera.zoom > 1.15) {
+  if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination && camera && camera.zoom > 1.15) {
     drawPocketLoupeInset(ctx, staticTableCanvas, vp, snapshot, aim, cueBallStyle);
   }
 

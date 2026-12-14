@@ -8,6 +8,7 @@ import {
   deriveInitialBallOn,
   evaluateCueBallPlacement,
   evaluateShotRules,
+  isBallLegalOn,
   isColorBall,
   resetBallKinematics,
 } from "./rules";
@@ -17,7 +18,9 @@ import type {
   BallState,
   ColorBallKind,
   CuePlacementPreview,
+  FoulDecisionAction,
   NominationSource,
+  PendingFoulDecision,
   PhysicsConfig,
   PhysicsEvent,
   PracticeMode,
@@ -32,6 +35,16 @@ import type {
 } from "./types";
 
 const DEFAULT_MAX_SETTLE_SECONDS = 60;
+
+interface PreShotMissSnapshot {
+  readonly balls: readonly BallSnapshot[];
+  readonly ballOn: BallOn;
+  readonly nominatedColor: ColorBallKind | null;
+  readonly nominationSource: NominationSource;
+  readonly isRespottedBlack: boolean;
+  readonly isFreeBallActive: boolean;
+  readonly freeBallBallId: number | null;
+}
 
 function cloneBallSnapshot(ball: BallState): BallSnapshot {
   return {
@@ -66,9 +79,14 @@ export function createPracticeSession(
   let opponentScore = options.initialScores?.opponentScore ?? 0;
   let currentBreak = 0;
   let isRespottedBlack = false;
+  let isFreeBallActive = false;
+  let freeBallBallId: number | null = null;
+  let pendingFoulDecision: PendingFoulDecision | null = null;
   let nominatedColor: ColorBallKind | null = null;
   let nominationSource: NominationSource = null;
   let activeShotTargetColor: ColorBallKind | null = null;
+  let activeShotFreeBallId: number | null = null;
+  let preShotMissSnapshot: PreShotMissSnapshot | null = null;
   let lastOutcome: ShotRuleOutcome | null = null;
 
   const createInitialBalls = (seed: number): BallState[] =>
@@ -100,6 +118,9 @@ export function createPracticeSession(
     remainingPoints: computeRemainingPoints(balls, ballOn, phase, isRespottedBlack),
     redsRemaining: balls.filter((b) => b.kind === "red" && !b.potted).length,
     isRespottedBlack,
+    isFreeBallActive,
+    freeBallBallId,
+    pendingFoulDecision,
     lastOutcome,
   });
 
@@ -116,6 +137,9 @@ export function createPracticeSession(
       remainingPoints: computeRemainingPoints(balls, ballOn, phase, isRespottedBlack),
       redsRemaining: balls.filter((b) => b.kind === "red" && !b.potted).length,
       isRespottedBlack,
+      isFreeBallActive,
+      freeBallBallId,
+      pendingFoulDecision,
       lastOutcome,
     });
   };
@@ -138,6 +162,7 @@ export function createPracticeSession(
         shotEvents: completedShotEvents,
         ballOn,
         targetColorForShot: activeShotTargetColor,
+        freeBallBallId: activeShotFreeBallId,
         frameScore,
         opponentScore,
         currentBreak,
@@ -153,10 +178,14 @@ export function createPracticeSession(
       currentBreak = result.currentBreak;
       highestBreak = result.highestBreak;
       isRespottedBlack = result.isRespottedBlack;
+      pendingFoulDecision = result.pendingFoulDecision;
       lastOutcome = result.outcome;
+      isFreeBallActive = false;
+      freeBallBallId = null;
       nominatedColor = null;
       nominationSource = null;
       activeShotTargetColor = null;
+      activeShotFreeBallId = null;
       refreshCachedRules();
     } else {
       phase = "AIMING";
@@ -208,7 +237,12 @@ export function createPracticeSession(
       return true;
     },
     nominateColor(color: ColorBallKind): boolean {
-      if (mode !== "rule-break" || phase !== "AIMING" || ballOn.kind !== "any-color") {
+      if (
+        mode !== "rule-break" ||
+        phase !== "AIMING" ||
+        isFreeBallActive ||
+        ballOn.kind !== "any-color"
+      ) {
         return false;
       }
       const onTable = balls.some((b) => b.kind === color && !b.potted);
@@ -220,11 +254,85 @@ export function createPracticeSession(
       refreshCachedRules();
       return true;
     },
+    nominateFreeBall(ballId: number): boolean {
+      if (mode !== "rule-break" || phase !== "AIMING" || !isFreeBallActive) {
+        return false;
+      }
+      const ball = balls.find((b) => b.id === ballId && !b.potted);
+      if (!ball || ball.kind === "cue" || isBallLegalOn(ball, ballOn)) {
+        return false;
+      }
+      freeBallBallId = ball.id;
+      nominatedColor = isColorBall(ball.kind) ? ball.kind : null;
+      nominationSource = "manual";
+      refreshCachedRules();
+      return true;
+    },
+    resolveFoulDecision(action: FoulDecisionAction): boolean {
+      if (mode !== "rule-break" || phase !== "FOUL_DECISION" || !pendingFoulDecision) {
+        return false;
+      }
+
+      if (action === "continue") {
+        phase = pendingFoulDecision.nextPhaseOnContinue;
+        pendingFoulDecision = null;
+        preShotMissSnapshot = null;
+        refreshCachedRules();
+        return true;
+      }
+
+      if (action === "miss") {
+        if (!pendingFoulDecision.canCallMiss || !preShotMissSnapshot) {
+          return false;
+        }
+        for (const saved of preShotMissSnapshot.balls) {
+          const target = balls.find((b) => b.id === saved.id);
+          if (!target) continue;
+          target.x = saved.x;
+          target.y = saved.y;
+          target.potted = saved.potted;
+          resetBallKinematics(target);
+          target.quat = { ...saved.quat };
+        }
+        ballOn = preShotMissSnapshot.ballOn;
+        nominatedColor = preShotMissSnapshot.nominatedColor;
+        nominationSource = preShotMissSnapshot.nominationSource;
+        isRespottedBlack = preShotMissSnapshot.isRespottedBlack;
+        isFreeBallActive = preShotMissSnapshot.isFreeBallActive;
+        freeBallBallId = preShotMissSnapshot.freeBallBallId;
+        pendingFoulDecision = null;
+        preShotMissSnapshot = null;
+        phase = "AIMING";
+        refreshCachedRules();
+        return true;
+      }
+
+      if (action === "free-ball") {
+        if (!pendingFoulDecision.canTakeFreeBall) {
+          return false;
+        }
+        isFreeBallActive = true;
+        freeBallBallId = null;
+        nominatedColor = null;
+        nominationSource = null;
+        pendingFoulDecision = null;
+        preShotMissSnapshot = null;
+        phase = "AIMING";
+        refreshCachedRules();
+        return true;
+      }
+
+      return false;
+    },
     strike(shot: StrikeInput): void {
       if (phase !== "AIMING") {
         return;
       }
       if (!Number.isFinite(shot.angleRad) || !Number.isFinite(shot.power) || shot.power <= 0) {
+        return;
+      }
+      // Enforce mandatory explicit nomination before striking on an active Free Ball turn
+      if (mode === "rule-break" && isFreeBallActive && freeBallBallId === null) {
         return;
       }
 
@@ -233,10 +341,21 @@ export function createPracticeSession(
         return;
       }
 
-      // Resolve effective target colour before striking on an any-color turn:
-      // explicit strike arg > manual nomination > smart auto-lock along aim ray
+      if (mode === "rule-break") {
+        preShotMissSnapshot = {
+          balls: balls.map(cloneBallSnapshot),
+          ballOn,
+          nominatedColor,
+          nominationSource,
+          isRespottedBlack,
+          isFreeBallActive,
+          freeBallBallId,
+        };
+      }
+
       activeShotTargetColor = null;
-      if (mode === "rule-break" && ballOn.kind === "any-color") {
+      activeShotFreeBallId = mode === "rule-break" && isFreeBallActive ? freeBallBallId : null;
+      if (mode === "rule-break" && !isFreeBallActive && ballOn.kind === "any-color") {
         if (shot.nominatedColor && balls.some((b) => b.kind === shot.nominatedColor && !b.potted)) {
           nominatedColor = shot.nominatedColor;
           nominationSource = "manual";
@@ -331,9 +450,14 @@ export function createPracticeSession(
       opponentScore = options.initialScores?.opponentScore ?? 0;
       currentBreak = 0;
       isRespottedBlack = false;
+      isFreeBallActive = false;
+      freeBallBallId = null;
+      pendingFoulDecision = null;
       nominatedColor = null;
       nominationSource = null;
       activeShotTargetColor = null;
+      activeShotFreeBallId = null;
+      preShotMissSnapshot = null;
       lastOutcome = null;
       timeAccumulator = 0;
       pendingStepEvents = [];

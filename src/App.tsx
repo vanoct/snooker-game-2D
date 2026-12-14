@@ -6,12 +6,16 @@ import {
   COLOR_LABELS_ZH,
   COLOR_POINTS,
   findDefaultDZonePlacement,
+  getEligibleFreeBallIds,
+  isBallLegalOn,
   isColorBall,
 } from "./core/rules";
 import type {
+  BallKind,
   ColorBallKind,
   CuePlacementPreview,
   CueTipOffset,
+  FoulDecisionAction,
   PracticeSession,
   RuleState,
   SessionPhase,
@@ -81,6 +85,24 @@ function buildDefaultPlacementPreview(session: PracticeSession): CuePlacementPre
   return session.previewCueBallPlacement(defPos.x, defPos.y);
 }
 
+interface FreeBallOption {
+  readonly id: number;
+  readonly kind: BallKind;
+  readonly label: string;
+}
+
+function ballKindLabelZh(kind: BallKind): string {
+  if (kind === "red") return "红球";
+  if (kind === "cue") return "母球";
+  return COLOR_LABELS_ZH[kind];
+}
+
+function ballOnValuePoints(rules: RuleState): number {
+  if (rules.ballOn.kind === "red") return 1;
+  if (rules.ballOn.kind === "color") return COLOR_POINTS[rules.ballOn.color];
+  return 4;
+}
+
 function resolveHighlightedColor(
   rules: RuleState,
   aim: AimVisualState,
@@ -142,6 +164,7 @@ export function App() {
 
   const [phase, setPhase] = useState<SessionPhase>(initialSnapshot.phase);
   const [rules, setRules] = useState<RuleState>(initialSnapshot.rules);
+  const [freeBallOptions, setFreeBallOptions] = useState<readonly FreeBallOption[]>([]);
   const [autoLockedColor, setAutoLockedColor] = useState<ColorBallKind | null>(null);
   const [isPlacementValid, setIsPlacementValid] = useState<boolean>(
     placementPreviewRef.current?.isValid ?? true,
@@ -196,7 +219,8 @@ export function App() {
       }
       const snap = session.getSnapshot();
       const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
-      if (snap.phase !== "AIMING" || !cueActive) {
+      const awaitingFreeBall = snap.rules.isFreeBallActive && snap.rules.freeBallBallId === null;
+      if (snap.phase !== "AIMING" || !cueActive || awaitingFreeBall) {
         return;
       }
       hasFineTunedRef.current = true;
@@ -226,9 +250,94 @@ export function App() {
       const snap = session.getSnapshot();
       setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
       setRules((prev) => (prev === snap.rules ? prev : snap.rules));
+      if (snap.rules.isFreeBallActive) {
+        const eligibleSet = new Set(getEligibleFreeBallIds(snap.balls, snap.rules.ballOn));
+        const nextOptions: FreeBallOption[] = snap.balls
+          .filter((b) => eligibleSet.has(b.id))
+          .sort((a, b) => a.points - b.points)
+          .map((b) => ({
+            id: b.id,
+            kind: b.kind,
+            label: ballKindLabelZh(b.kind),
+          }));
+        setFreeBallOptions((prev) => {
+          if (
+            prev.length === nextOptions.length &&
+            prev.every((item, idx) => item.id === nextOptions[idx].id)
+          ) {
+            return prev;
+          }
+          return nextOptions;
+        });
+      } else {
+        setFreeBallOptions((prev) => (prev.length === 0 ? prev : []));
+      }
       syncAutoLockedColor(session);
     },
     [syncAutoLockedColor],
+  );
+
+  const handleNominateFreeBall = useCallback(
+    (ballId: number) => {
+      const session = sessionRef.current;
+      if (!session) {
+        return;
+      }
+      if (session.nominateFreeBall(ballId)) {
+        aimRef.current = {
+          ...aimRef.current,
+          preview: session.computeAimPreview(aimRef.current.angleRad),
+        };
+        syncUiFromSnapshot(session);
+      }
+    },
+    [syncUiFromSnapshot],
+  );
+
+  const handleFoulDecision = useCallback(
+    (action: FoulDecisionAction) => {
+      const session = sessionRef.current;
+      if (!session) {
+        return;
+      }
+      soundEngineRef.current?.unlock();
+      if (!session.resolveFoulDecision(action)) {
+        return;
+      }
+
+      hasFineTunedRef.current = false;
+      setIsAngleLocked(false);
+      if (action === "miss") {
+        cushionImpactsRef.current = [];
+      }
+
+      const nextSnap = session.getSnapshot();
+      prevPhaseRef.current = nextSnap.phase;
+      if (nextSnap.phase === "PLACING_CUE_BALL") {
+        const defPreview = buildDefaultPlacementPreview(session);
+        placementPreviewRef.current = defPreview;
+        setIsPlacementValid(defPreview.isValid);
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview: null,
+        };
+      } else {
+        placementPreviewRef.current = null;
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview:
+            nextSnap.phase === "AIMING" &&
+            !(nextSnap.rules.isFreeBallActive && nextSnap.rules.freeBallBallId === null)
+              ? session.computeAimPreview(aimRef.current.angleRad)
+              : null,
+        };
+      }
+
+      syncUiFromSnapshot(session);
+    },
+    [syncUiFromSnapshot],
   );
 
   const confirmCueBallAt = useCallback(
@@ -326,14 +435,26 @@ export function App() {
           return;
         }
 
-        // Manual colour nomination via keys 2~7 (yellow..black) during any-color turn
+        // Manual nomination via keys 2~7 (yellow..black) for Free Ball or any-color turn
         const mappedColor = NOMINATION_KEY_MAP[event.key];
-        if (mappedColor && snap.phase === "AIMING" && snap.rules.ballOn.kind === "any-color") {
-          event.preventDefault();
-          if (session.nominateColor(mappedColor)) {
-            syncUiFromSnapshot(session);
+        if (mappedColor && snap.phase === "AIMING") {
+          if (snap.rules.isFreeBallActive) {
+            const candidate = snap.balls.find(
+              (b) => !b.potted && b.kind === mappedColor && !isBallLegalOn(b, snap.rules.ballOn),
+            );
+            if (candidate) {
+              event.preventDefault();
+              handleNominateFreeBall(candidate.id);
+            }
+            return;
           }
-          return;
+          if (snap.rules.ballOn.kind === "any-color") {
+            event.preventDefault();
+            if (session.nominateColor(mappedColor)) {
+              syncUiFromSnapshot(session);
+            }
+            return;
+          }
         }
       }
 
@@ -403,7 +524,14 @@ export function App() {
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleWindowBlur);
     };
-  }, [confirmCurrentCuePlacement, handleGuidelineChange, nudgeAimAngle, syncUiFromSnapshot, unlockAim]);
+  }, [
+    confirmCurrentCuePlacement,
+    handleGuidelineChange,
+    handleNominateFreeBall,
+    nudgeAimAngle,
+    syncUiFromSnapshot,
+    unlockAim,
+  ]);
 
   // Attach non-passive wheel listener on canvas so preventDefault works cleanly across all browsers
   useEffect(() => {
@@ -475,6 +603,13 @@ export function App() {
             preview: null,
           };
           setIsAngleLocked(false);
+        } else if (prevPhaseRef.current !== "FOUL_DECISION" && snapshot.phase === "FOUL_DECISION") {
+          aimRef.current = {
+            ...aimRef.current,
+            isLocked: false,
+            preview: null,
+          };
+          setIsAngleLocked(false);
         }
         prevPhaseRef.current = snapshot.phase;
 
@@ -487,7 +622,10 @@ export function App() {
 
         // Smooth camera zoom loupe focused on target impact zone while Z is held during AIMING
         const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
-        const wantZoom = loupeHeldRef.current && snapshot.phase === "AIMING" && Boolean(cueBall);
+        const awaitingFreeBall =
+          snapshot.rules.isFreeBallActive && snapshot.rules.freeBallBallId === null;
+        const wantZoom =
+          loupeHeldRef.current && snapshot.phase === "AIMING" && !awaitingFreeBall && Boolean(cueBall);
         const targetZoom = wantZoom ? LOUPE_TARGET_ZOOM : 1;
         const focus = wantZoom
           ? resolveLoupeFocus(aimRef.current.preview, cueBall, snapshot.table)
@@ -523,8 +661,16 @@ export function App() {
           placementPreview:
             snapshot.phase === "PLACING_CUE_BALL" ? placementPreviewRef.current : null,
           highlightedColor:
-            snapshot.phase === "AIMING"
+            snapshot.phase === "AIMING" && !snapshot.rules.isFreeBallActive
               ? resolveHighlightedColor(snapshot.rules, aimRef.current)
+              : null,
+          freeBall:
+            snapshot.phase === "AIMING" && snapshot.rules.isFreeBallActive
+              ? {
+                  eligibleIds: getEligibleFreeBallIds(snapshot.balls, snapshot.rules.ballOn),
+                  nominatedId: snapshot.rules.freeBallBallId,
+                  ballOnPoints: ballOnValuePoints(snapshot.rules),
+                }
               : null,
         };
 
@@ -602,7 +748,8 @@ export function App() {
     }
 
     const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
-    if (snap.phase !== "AIMING" || !cueActive) {
+    const awaitingFreeBall = snap.rules.isFreeBallActive && snap.rules.freeBallBallId === null;
+    if (snap.phase !== "AIMING" || !cueActive || awaitingFreeBall) {
       lastShiftPointerRef.current = null;
       return;
     }
@@ -680,9 +827,33 @@ export function App() {
 
     soundEngineRef.current?.unlock();
 
+    // Free Ball turn: player MUST click an eligible non-target ball to nominate before aiming/striking,
+    // and can click another eligible non-target ball before striking to switch nomination.
+    if (snap.rules.isFreeBallActive) {
+      const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
+      const pickRadius = snap.table.ballRadius * 1.55;
+      const clickedFreeBall = snap.balls.find(
+        (b) =>
+          !b.potted &&
+          b.kind !== "cue" &&
+          !isBallLegalOn(b, snap.rules.ballOn) &&
+          Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
+      );
+      if (snap.rules.freeBallBallId === null) {
+        if (clickedFreeBall) {
+          handleNominateFreeBall(clickedFreeBall.id);
+        }
+        return;
+      }
+      if (clickedFreeBall && clickedFreeBall.id !== snap.rules.freeBallBallId) {
+        handleNominateFreeBall(clickedFreeBall.id);
+        return;
+      }
+    }
+
     // On an any-color turn (both before and after locking direction), clicking another colour ball
     // explicitly nominates it without deadlocking aim-lock or firing an unintended shot.
-    if (snap.rules.ballOn.kind === "any-color") {
+    if (!snap.rules.isFreeBallActive && snap.rules.ballOn.kind === "any-color") {
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
       const pickRadius = snap.table.ballRadius * 1.45;
       const clickedColorBall = snap.balls.find(
@@ -829,37 +1000,61 @@ export function App() {
           : autoLockedColor
         : null;
 
+  const awaitingFreeBallNomination =
+    phase === "AIMING" && rules.isFreeBallActive && rules.freeBallBallId === null;
+  const nominatedFreeBallOption =
+    rules.isFreeBallActive && rules.freeBallBallId !== null
+      ? (freeBallOptions.find((opt) => opt.id === rules.freeBallBallId) ?? null)
+      : null;
+  const currentBallOnPoints = ballOnValuePoints(rules);
+
   const ballOnLabel =
     phase === "FRAME_OVER"
       ? "单局已清台"
-      : rules.isRespottedBlack
-        ? "平分争黑 · 黑球 (7)"
-        : rules.ballOn.kind === "red"
-          ? `目标：红球（剩 ${rules.redsRemaining}）`
-          : rules.ballOn.kind === "any-color"
-            ? activeColorDisplay
-              ? `目标：${COLOR_LABELS_ZH[activeColorDisplay]} (${COLOR_POINTS[activeColorDisplay]})`
-              : "目标：任意彩球"
-            : `清彩：${COLOR_LABELS_ZH[rules.ballOn.color]} (${COLOR_POINTS[rules.ballOn.color]})`;
+      : rules.isFreeBallActive
+        ? nominatedFreeBallOption
+          ? `自由球：${nominatedFreeBallOption.label}（按 ${currentBallOnPoints} 分）`
+          : "自由球：请先指球"
+        : rules.isRespottedBlack
+          ? "平分争黑 · 黑球 (7)"
+          : rules.ballOn.kind === "red"
+            ? `目标：红球（剩 ${rules.redsRemaining}）`
+            : rules.ballOn.kind === "any-color"
+              ? activeColorDisplay
+                ? `目标：${COLOR_LABELS_ZH[activeColorDisplay]} (${COLOR_POINTS[activeColorDisplay]})`
+                : "目标：任意彩球"
+              : `清彩：${COLOR_LABELS_ZH[rules.ballOn.color]} (${COLOR_POINTS[rules.ballOn.color]})`;
 
   const ballOnDotClass =
-    rules.ballOn.kind === "red"
-      ? "red"
-      : activeColorDisplay
-        ? activeColorDisplay
-        : "any-color";
+    rules.isFreeBallActive
+      ? nominatedFreeBallOption
+        ? nominatedFreeBallOption.kind
+        : "any-color"
+      : rules.ballOn.kind === "red"
+        ? "red"
+        : activeColorDisplay
+          ? activeColorDisplay
+          : "any-color";
 
-  const controlsDisabled = phase !== "AIMING";
+  const controlsDisabled = phase !== "AIMING" || awaitingFreeBallNomination;
   const canvasCursorClass =
     phase === "PLACING_CUE_BALL"
       ? isPlacementValid
         ? "is-placing"
         : "is-placing-invalid"
-      : isAngleLocked
-        ? "is-locked"
-        : "";
+      : awaitingFreeBallNomination
+        ? "is-free-ball-pick"
+        : isAngleLocked
+          ? "is-locked"
+          : "";
 
   const stageNotice = (() => {
+    if (phase === "FOUL_DECISION") {
+      return null;
+    }
+    if (phase === "AIMING" && rules.isFreeBallActive) {
+      return null;
+    }
     if (phase === "FRAME_OVER") {
       return {
         kind: "frame-over" as const,
@@ -902,15 +1097,21 @@ export function App() {
   const bottomHint =
     phase === "FRAME_OVER"
       ? "本局已结束 · 点击「再来一局」或右上角「重新摆球」开启新的一局"
-      : phase === "PLACING_CUE_BALL"
-        ? "开球区（D-Zone）摆球：移动光标自动贴合边线 · 单击或按 Enter 确认落球"
-        : phase === "SIMULATING"
-          ? "按住 Space 键可 3× 无损快进收尾滚动"
-          : isAngleLocked
-            ? "方向已锁定：滚轮 / ←→ / Shift 微调 0.02°，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
-            : rules.ballOn.kind === "any-color"
-              ? "彩球回合：瞄准自动锁定彩球，点击台面彩球或按 2~7 手动指球 · 左键锁定方向"
-              : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 放大 · 左键锁定方向";
+      : phase === "FOUL_DECISION"
+        ? "犯规判罚待决策：请在桌面面板选择继续击打、复位重打（Miss）或启用自由球（Free Ball）"
+        : phase === "PLACING_CUE_BALL"
+          ? "开球区（D-Zone）摆球：移动光标自动贴合边线 · 单击或按 Enter 确认落球"
+          : phase === "SIMULATING"
+            ? "按住 Space 键可 3× 无损快进收尾滚动"
+            : awaitingFreeBallNomination
+              ? "自由球已启用（出杆已锁定）：请点击台面发光的非目标球、顶部按钮或按 2~7 完成指球"
+              : isAngleLocked
+                ? "方向已锁定：滚轮 / ←→ / Shift 微调 0.02°，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）"
+                : rules.isFreeBallActive
+                  ? "自由球已指：可瞄准出杆（落袋按目标球计分并复位；出杆前可点击其他非目标球改指）"
+                  : rules.ballOn.kind === "any-color"
+                    ? "彩球回合：瞄准自动锁定彩球，点击台面彩球或按 2~7 手动指球 · 左键锁定方向"
+                    : "移鼠瞄准 · 滚轮 / ←→ / Shift 0.02° 微调 · 按住 Z 放大 · 左键锁定方向";
 
   return (
     <div className="app-shell">
@@ -922,7 +1123,9 @@ export function App() {
         </div>
 
         <div className="status-group">
-          <span className={`ball-on-pill ${rules.isRespottedBlack ? "is-respotted" : ""}`}>
+          <span
+            className={`ball-on-pill ${rules.isRespottedBlack ? "is-respotted" : ""} ${rules.isFreeBallActive ? "is-free-ball" : ""}`}
+          >
             <span className={`ball-dot ${ballOnDotClass}`} />
             {ballOnLabel}
           </span>
@@ -1039,6 +1242,83 @@ export function App() {
           onContextMenu={(event) => event.preventDefault()}
         />
 
+        {phase === "FOUL_DECISION" && rules.pendingFoulDecision && rules.lastOutcome && (
+          <section className="foul-decision-panel" role="dialog" aria-label="犯规决策面板">
+            <div className="foul-decision-header">
+              <span className="foul-decision-title">犯规判罚</span>
+              <span className="foul-decision-penalty">罚分 +{rules.lastOutcome.foulPoints}</span>
+            </div>
+            <ul className="foul-reason-list">
+              {rules.lastOutcome.foulReasons.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+            {rules.lastOutcome.respottedColors.length > 0 && (
+              <p className="foul-decision-meta">
+                已复位彩球：
+                {rules.lastOutcome.respottedColors.map((c) => COLOR_LABELS_ZH[c]).join("、")}
+              </p>
+            )}
+            {rules.pendingFoulDecision.canTakeFreeBall && (
+              <p className="foul-decision-snooker">
+                已触发障碍球（斯诺克）几何判定：母球无法完整看到任意目标球两侧薄边，可启用自由球。
+              </p>
+            )}
+            <div className="foul-decision-actions">
+              <button
+                type="button"
+                className="foul-btn primary"
+                onClick={() => handleFoulDecision("continue")}
+              >
+                {rules.pendingFoulDecision.nextPhaseOnContinue === "PLACING_CUE_BALL"
+                  ? "继续（开球区摆球）"
+                  : "继续击打"}
+              </button>
+              {rules.pendingFoulDecision.canCallMiss && (
+                <button
+                  type="button"
+                  className="foul-btn miss"
+                  onClick={() => handleFoulDecision("miss")}
+                >
+                  复位重打（Miss）
+                </button>
+              )}
+              {rules.pendingFoulDecision.canTakeFreeBall && (
+                <button
+                  type="button"
+                  className="foul-btn free-ball"
+                  onClick={() => handleFoulDecision("free-ball")}
+                >
+                  启用自由球（Free Ball）
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {phase === "AIMING" && rules.isFreeBallActive && (
+          <div className={`free-ball-bar ${awaitingFreeBallNomination ? "is-locked" : ""}`}>
+            <span className="free-ball-bar-text">
+              {awaitingFreeBallNomination
+                ? `自由球指球（必选，按 ${currentBallOnPoints} 分计）：`
+                : `已指自由球：${nominatedFreeBallOption?.label ?? ""}（按 ${currentBallOnPoints} 分计，可切换）`}
+            </span>
+            <div className="free-ball-chips">
+              {freeBallOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`free-ball-chip ${rules.freeBallBallId === opt.id ? "active" : ""}`}
+                  onClick={() => handleNominateFreeBall(opt.id)}
+                >
+                  <span className={`ball-dot ${opt.kind}`} />
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {stageNotice && (
           <div className={`stage-notice ${stageNotice.kind}`}>
             <span>{stageNotice.text}</span>
@@ -1050,7 +1330,7 @@ export function App() {
           </div>
         )}
 
-        {isLoupeActive && phase === "AIMING" && (
+        {isLoupeActive && phase === "AIMING" && !awaitingFreeBallNomination && (
           <div className="stage-badge loupe-badge">局部放大 {LOUPE_TARGET_ZOOM.toFixed(1)}× · 松开 Z 恢复全桌</div>
         )}
 

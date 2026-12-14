@@ -6,6 +6,7 @@ import type {
   BallState,
   ColorBallKind,
   CuePlacementPreview,
+  PendingFoulDecision,
   PhysicsEvent,
   SessionPhase,
   ShotRuleOutcome,
@@ -60,6 +61,118 @@ export function ballKindPoints(kind: BallKind): number {
   if (kind === "cue") return 0;
   if (kind === "red") return 1;
   return COLOR_POINTS[kind];
+}
+
+export function isBallLegalOn(ball: Pick<BallState, "kind">, ballOn: BallOn): boolean {
+  if (ball.kind === "cue") {
+    return false;
+  }
+  if (ballOn.kind === "red") {
+    return ball.kind === "red";
+  }
+  if (ballOn.kind === "any-color") {
+    return isColorBall(ball.kind);
+  }
+  return ball.kind === ballOn.color;
+}
+
+export function getEligibleFreeBallIds(
+  balls: readonly BallState[],
+  ballOn: BallOn,
+): number[] {
+  return balls
+    .filter((b) => !b.potted && b.kind !== "cue" && !isBallLegalOn(b, ballOn))
+    .map((b) => b.id);
+}
+
+function segmentPointDistance(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  px: number,
+  py: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 1e-12) {
+    return Math.hypot(px - ax, py - ay);
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  return Math.hypot(px - (ax + abx * t), py - (ay + aby * t));
+}
+
+function isTargetBallFullyVisible(
+  cue: BallState,
+  target: BallState,
+  obstructingBalls: readonly BallState[],
+  radius: number,
+): boolean {
+  const dx = target.x - cue.x;
+  const dy = target.y - cue.y;
+  const dist = Math.hypot(dx, dy);
+  const twoR = 2 * radius;
+  if (dist <= twoR + 1e-6) {
+    return true;
+  }
+
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const px = -uy;
+  const py = ux;
+
+  // Exact extreme thin-edge grazing Ghost Ball centres on left & right sides of target ball
+  const sinA = twoR / dist;
+  const cosA = Math.sqrt(Math.max(0, 1 - sinA * sinA));
+  const tangentLen = dist * cosA;
+
+  const gLeftX = cue.x + tangentLen * (cosA * ux + sinA * px);
+  const gLeftY = cue.y + tangentLen * (cosA * uy + sinA * py);
+  const gRightX = cue.x + tangentLen * (cosA * ux - sinA * px);
+  const gRightY = cue.y + tangentLen * (cosA * uy - sinA * py);
+
+  const capsuleRadius = twoR - 1e-5;
+  for (const obs of obstructingBalls) {
+    if (
+      segmentPointDistance(cue.x, cue.y, gLeftX, gLeftY, obs.x, obs.y) < capsuleRadius ||
+      segmentPointDistance(cue.x, cue.y, gRightX, gRightY, obs.x, obs.y) < capsuleRadius ||
+      segmentPointDistance(cue.x, cue.y, target.x, target.y, obs.x, obs.y) < capsuleRadius
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * WPBSA Section 2 Rule 17 snooker geometry check:
+ * Returns true iff the cue ball is on table and NO legal Ball On can be struck
+ * cleanly on both extreme thin edges without swept-capsule obstruction by a non-target ball.
+ */
+export function isSnookeredOnBallOn(
+  balls: readonly BallState[],
+  ballOn: BallOn,
+  table: TableDimensions,
+): boolean {
+  const cue = balls.find((b) => b.kind === "cue" && !b.potted);
+  if (!cue) {
+    return false;
+  }
+
+  const targets = balls.filter((b) => !b.potted && isBallLegalOn(b, ballOn));
+  if (targets.length === 0) {
+    return false;
+  }
+
+  const obstacles = balls.filter(
+    (b) => !b.potted && b.kind !== "cue" && !isBallLegalOn(b, ballOn),
+  );
+  if (obstacles.length === 0) {
+    return false;
+  }
+
+  return targets.every((target) => !isTargetBallFullyVisible(cue, target, obstacles, table.ballRadius));
 }
 
 export function clampPointToDZone(
@@ -123,7 +236,6 @@ export function findDefaultDZonePlacement(
   table: TableDimensions,
 ): { readonly x: number; readonly y: number } {
   const centerY = table.height * 0.5;
-  // Pro opening break position: right on baulk line between brown and yellow
   const candidates: readonly (readonly [number, number])[] = [
     [table.baulkLineX - 0.002, centerY + table.dZoneRadius * 0.62],
     [table.baulkLineX - 0.002, centerY - table.dZoneRadius * 0.62],
@@ -139,7 +251,6 @@ export function findDefaultDZonePlacement(
     }
   }
 
-  // Deterministic grid scan inside D-Zone if all presets are blocked
   for (let dx = 0; dx <= table.dZoneRadius; dx += 0.02) {
     for (let dy = -table.dZoneRadius; dy <= table.dZoneRadius; dy += 0.02) {
       if (dx * dx + dy * dy > table.dZoneRadius * table.dZoneRadius) {
@@ -183,13 +294,6 @@ function isSpotClear(
   return true;
 }
 
-/**
- * WPBSA three-step colour respot algorithm:
- * 1. Own spot if unoccupied.
- * 2. Highest-value unoccupied colour spot (black -> pink -> blue -> brown -> green -> yellow).
- * 3. Nearest clear position along the longitudinal line toward the top cushion (+x);
- *    if no room on the top-cushion side, nearest clear position toward the baulk cushion (-x).
- */
 export function findRespotPosition(
   color: ColorBallKind,
   balls: readonly BallState[],
@@ -199,12 +303,10 @@ export function findRespotPosition(
   const spots = getTableSpots(table);
   const ownSpot = spots[color];
 
-  // Step 1: Own spot
   if (isSpotClear(ownSpot.x, ownSpot.y, balls, ballId, table)) {
     return ownSpot;
   }
 
-  // Step 2: Highest-value unoccupied colour spot
   for (const candidateColor of COLOR_ORDER_DESC) {
     const spot = spots[candidateColor];
     if (isSpotClear(spot.x, spot.y, balls, ballId, table)) {
@@ -212,7 +314,6 @@ export function findRespotPosition(
     }
   }
 
-  // Step 3a: Along longitudinal centre line (or colour's longitudinal line) toward top cushion (+x)
   const r = table.ballRadius;
   const lineY = table.height * 0.5;
   const startX = ownSpot.x;
@@ -223,14 +324,12 @@ export function findRespotPosition(
     }
   }
 
-  // Step 3b: Fallback toward baulk cushion (-x) from own spot along longitudinal centre line
   for (let x = startX - RESPOT_SCAN_STEP_METERS; x >= r; x -= RESPOT_SCAN_STEP_METERS) {
     if (isSpotClear(x, lineY, balls, ballId, table)) {
       return { x, y: lineY };
     }
   }
 
-  // Defensive fallback if centre line is completely packed
   for (let dy = 0.02; dy < table.height * 0.45; dy += 0.02) {
     for (const sign of [1, -1]) {
       const y = lineY + sign * dy;
@@ -263,7 +362,6 @@ export function respotColorBalls(
     return [];
   }
 
-  // WPBSA priority: when multiple colours respot simultaneously, place highest-value first
   const uniqueSorted = [...new Set(colorsToRespot)].sort(
     (a, b) => COLOR_POINTS[b] - COLOR_POINTS[a],
   );
@@ -330,7 +428,6 @@ export function computeRemainingPoints(
   }
 
   if (ballOn.kind === "any-color") {
-    // Last red was just potted: 1 free colour (max 7) + full remaining clearance colours
     return COLOR_POINTS.black + onTableColorsSum;
   }
 
@@ -342,6 +439,7 @@ export interface ShotEvaluationContext {
   readonly shotEvents: readonly PhysicsEvent[];
   readonly ballOn: BallOn;
   readonly targetColorForShot: ColorBallKind | null;
+  readonly freeBallBallId: number | null;
   readonly frameScore: number;
   readonly opponentScore: number;
   readonly currentBreak: number;
@@ -358,13 +456,16 @@ export interface ShotEvaluationResult {
   readonly currentBreak: number;
   readonly highestBreak: number;
   readonly isRespottedBlack: boolean;
+  readonly pendingFoulDecision: PendingFoulDecision | null;
   readonly outcome: ShotRuleOutcome;
 }
 
 export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationResult {
-  const { balls, shotEvents, ballOn, targetColorForShot, table } = ctx;
+  const { balls, shotEvents, ballOn, targetColorForShot, freeBallBallId, table } = ctx;
   const cueBall = balls.find((b) => b.kind === "cue");
   const cueId = cueBall?.id ?? 0;
+  const freeBallObj =
+    freeBallBallId !== null ? (balls.find((b) => b.id === freeBallBallId) ?? null) : null;
 
   // 1. Identify first object ball struck by cue ball
   let firstBallHit: BallState | null = null;
@@ -392,10 +493,12 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
   const pottedColors = pottedBalls.filter((b): b is BallState & { readonly kind: ColorBallKind } =>
     isColorBall(b.kind),
   );
+  const freeBallPotted = freeBallObj !== null && pottedIds.has(freeBallObj.id);
 
   // 3. Evaluate legality and compute WPBSA compound foul value (max of 4, ball on, first hit, wrong pots)
   const foulReasons: string[] = [];
   let maxPenaltyValue = 4;
+  let missedBallOn = false;
 
   const raisePenalty = (value: number) => {
     if (value > maxPenaltyValue) {
@@ -403,29 +506,52 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     }
   };
 
-  if (ballOn.kind === "color") {
-    raisePenalty(COLOR_POINTS[ballOn.color]);
-  } else if (ballOn.kind === "any-color" && targetColorForShot !== null) {
-    raisePenalty(COLOR_POINTS[targetColorForShot]);
-  }
+  const ballOnValue =
+    ballOn.kind === "red"
+      ? 1
+      : ballOn.kind === "color"
+        ? COLOR_POINTS[ballOn.color]
+        : targetColorForShot !== null
+          ? COLOR_POINTS[targetColorForShot]
+          : 4;
+  raisePenalty(ballOnValue);
 
   if (cuePotted) {
     foulReasons.push("母球落袋（摔袋）");
   }
 
   if (firstBallHit === null) {
+    missedBallOn = true;
     foulReasons.push("未击中目标球");
+  } else if (freeBallObj !== null) {
+    const hitFreeOrLegal =
+      firstBallHit.id === freeBallObj.id || isBallLegalOn(firstBallHit, ballOn);
+    if (!hitFreeOrLegal) {
+      missedBallOn = true;
+      const hitLabel =
+        firstBallHit.kind === "red"
+          ? "红球"
+          : COLOR_LABELS_ZH[firstBallHit.kind as ColorBallKind];
+      const fbLabel = isColorBall(freeBallObj.kind)
+        ? COLOR_LABELS_ZH[freeBallObj.kind]
+        : "自由球";
+      foulReasons.push(`自由球回合已指${fbLabel}，误先撞${hitLabel}`);
+      raisePenalty(ballKindPoints(firstBallHit.kind));
+    }
   } else {
     const firstKind = firstBallHit.kind;
     if (ballOn.kind === "red") {
       if (firstKind !== "red") {
+        missedBallOn = true;
         foulReasons.push(`应先击打红球，误撞${COLOR_LABELS_ZH[firstKind as ColorBallKind]}`);
         raisePenalty(ballKindPoints(firstKind));
       }
     } else if (ballOn.kind === "any-color") {
       if (firstKind === "red") {
+        missedBallOn = true;
         foulReasons.push("彩球回合误先撞红球");
       } else if (targetColorForShot !== null && firstKind !== targetColorForShot) {
+        missedBallOn = true;
         foulReasons.push(
           `已指${COLOR_LABELS_ZH[targetColorForShot]}，误先撞${COLOR_LABELS_ZH[firstKind as ColorBallKind]}`,
         );
@@ -433,6 +559,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
       }
     } else {
       if (firstKind !== ballOn.color) {
+        missedBallOn = true;
         const hitLabel = firstKind === "red" ? "红球" : COLOR_LABELS_ZH[firstKind as ColorBallKind];
         foulReasons.push(`应先击打${COLOR_LABELS_ZH[ballOn.color]}，误撞${hitLabel}`);
         raisePenalty(ballKindPoints(firstKind));
@@ -440,8 +567,17 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     }
   }
 
-  // Check potted balls against Ball On
-  if (ballOn.kind === "red") {
+  // Check potted balls against Ball On (including nominated Free Ball)
+  if (freeBallObj !== null) {
+    for (const p of pottedBalls) {
+      if (p.kind === "cue" || p.id === freeBallObj.id || isBallLegalOn(p, ballOn)) {
+        continue;
+      }
+      const pLabel = p.kind === "red" ? "红球" : COLOR_LABELS_ZH[p.kind as ColorBallKind];
+      foulReasons.push(`自由球回合误进非目标球${pLabel}`);
+      raisePenalty(p.points);
+    }
+  } else if (ballOn.kind === "red") {
     for (const c of pottedColors) {
       foulReasons.push(`红球回合误进${COLOR_LABELS_ZH[c.kind]}`);
       raisePenalty(c.points);
@@ -487,7 +623,20 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     opponentScore += foulPoints;
     currentBreak = 0;
   } else {
-    if (ballOn.kind === "red" && pottedReds.length > 0) {
+    if (freeBallObj !== null) {
+      if (freeBallPotted) {
+        pointsScored += ballOnValue;
+      }
+      if (ballOn.kind === "red" && pottedReds.length > 0) {
+        pointsScored += pottedReds.length;
+      } else if (
+        ballOn.kind === "color" &&
+        !freeBallPotted &&
+        pottedColors.some((c) => c.kind === ballOn.color && c.id !== freeBallObj.id)
+      ) {
+        pointsScored += COLOR_POINTS[ballOn.color];
+      }
+    } else if (ballOn.kind === "red" && pottedReds.length > 0) {
       pointsScored = pottedReds.length;
     } else if (ballOn.kind === "any-color" && pottedColors.length === 1) {
       pointsScored = pottedColors[0].points;
@@ -519,7 +668,6 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
   if (isFinalBlackTurn) {
     if (!isFoul && blackPotted) {
       if (!ctx.isRespottedBlack && frameScore === opponentScore) {
-        // WPBSA Re-spotted Black: tied score after final black -> respot black & cue ball in D-Zone
         colorsToRespot.push("black");
         nextIsRespottedBlack = true;
         enteredRespottedBlack = true;
@@ -535,8 +683,6 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
         frameEnded = true;
         nextPhase = "FRAME_OVER";
       } else if (frameScore === opponentScore) {
-        // WPBSA Re-spotted Black: even on a non-potting foul that ties scores,
-        // black is always respotted on its spot and cue ball returns to D-Zone.
         colorsToRespot.push("black");
         nextIsRespottedBlack = true;
         enteredRespottedBlack = true;
@@ -554,18 +700,19 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
       nextPhase = "AIMING";
     }
   } else {
-    // Respot rules outside final black:
+    // Respot rules:
     // - On foul: all potted colours respot (reds NEVER respot).
     // - On legal "any-color" pot: the potted colour respots.
-    // - On legal clearance "color" pot: stays potted.
+    // - On legal Free Ball pot: the Free Ball always respots!
     if (isFoul || ballOn.kind === "any-color") {
       for (const c of pottedColors) {
         colorsToRespot.push(c.kind);
       }
+    } else if (freeBallObj !== null && freeBallPotted && isColorBall(freeBallObj.kind)) {
+      colorsToRespot.push(freeBallObj.kind);
     }
   }
 
-  // If entering Re-spotted Black, pick up cue ball so it doesn't block the black spot during respot
   if (enteredRespottedBlack && cueBall) {
     cueBall.potted = true;
     resetBallKinematics(cueBall);
@@ -575,7 +722,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
 
   if (!isFinalBlackTurn) {
     const redsRemaining = balls.filter((b) => b.kind === "red" && !b.potted).length;
-    if (!isFoul && ballOn.kind === "red" && pottedReds.length > 0) {
+    if (!isFoul && ballOn.kind === "red" && (pottedReds.length > 0 || freeBallPotted)) {
       nextBallOn = { kind: "any-color" };
     } else if (redsRemaining > 0) {
       nextBallOn = { kind: "red" };
@@ -591,6 +738,27 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     }
   }
 
+  // 5. Evaluate post-foul decision options (Miss rollback & Free Ball swept-capsule check)
+  let pendingFoulDecision: PendingFoulDecision | null = null;
+  if (isFoul && !frameEnded && !enteredRespottedBlack) {
+    const canCallMiss = missedBallOn;
+    const eligibleFreeBallIds = !cuePotted ? getEligibleFreeBallIds(balls, nextBallOn) : [];
+    const canTakeFreeBall =
+      !cuePotted &&
+      eligibleFreeBallIds.length > 0 &&
+      isSnookeredOnBallOn(balls, nextBallOn, table);
+
+    if (canCallMiss || canTakeFreeBall) {
+      pendingFoulDecision = {
+        canCallMiss,
+        canTakeFreeBall,
+        nextPhaseOnContinue: cuePotted ? "PLACING_CUE_BALL" : "AIMING",
+        eligibleFreeBallIds,
+      };
+      nextPhase = "FOUL_DECISION";
+    }
+  }
+
   return {
     nextPhase,
     nextBallOn,
@@ -599,6 +767,7 @@ export function evaluateShotRules(ctx: ShotEvaluationContext): ShotEvaluationRes
     currentBreak,
     highestBreak,
     isRespottedBlack: nextIsRespottedBlack,
+    pendingFoulDecision,
     outcome: {
       isFoul,
       foulPoints,

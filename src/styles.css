@@ -95,6 +95,12 @@ body,
   color: #fef08a;
 }
 
+.ball-on-pill.is-free-ball {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+
 .ball-dot {
   width: 9px;
   height: 9px;
@@ -316,6 +322,198 @@ body,
 
 .snooker-canvas.is-placing-invalid {
   cursor: not-allowed;
+}
+
+.snooker-canvas.is-free-ball-pick {
+  cursor: pointer;
+}
+
+.foul-decision-panel {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100% - 32px));
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(11, 17, 23, 0.94);
+  border: 1px solid rgba(248, 113, 113, 0.52);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 6;
+}
+
+.foul-decision-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.foul-decision-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #fecaca;
+  letter-spacing: 0.3px;
+}
+
+.foul-decision-penalty {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.24);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+  font-variant-numeric: tabular-nums;
+}
+
+.foul-reason-list {
+  list-style: disc;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: #f1f5f9;
+}
+
+.foul-decision-meta {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.foul-decision-snooker {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.foul-decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.foul-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.foul-btn:active {
+  transform: translateY(1px);
+}
+
+.foul-btn.primary {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #f8fafc;
+}
+
+.foul-btn.primary:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.foul-btn.miss {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.foul-btn.miss:hover {
+  background: rgba(245, 158, 11, 0.32);
+}
+
+.foul-btn.free-ball {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+
+.foul-btn.free-ball:hover {
+  background: rgba(16, 185, 129, 0.36);
+}
+
+.free-ball-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: rgba(7, 24, 21, 0.92);
+  border: 1px solid rgba(52, 211, 153, 0.58);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  z-index: 5;
+}
+
+.free-ball-bar.is-locked {
+  border-color: rgba(56, 189, 248, 0.72);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 10px 26px rgba(0, 0, 0, 0.55);
+}
+
+.free-ball-bar-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: #a7f3d0;
+  white-space: nowrap;
+}
+
+.free-ball-bar.is-locked .free-ball-bar-text {
+  color: #bae6fd;
+}
+
+.free-ball-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.free-ball-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.free-ball-chip:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
+.free-ball-chip.active {
+  background: rgba(16, 185, 129, 0.3);
+  border-color: rgba(52, 211, 153, 0.85);
+  color: #ecfdf5;
 }
 
 .stage-notice {
