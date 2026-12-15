@@ -372,7 +372,7 @@ export interface SnookersStatus {
   readonly isRequired: boolean;
   readonly trailingSeat: PlayerSeat | null;
   readonly pointsBehind: number;
-  readonly snookersCount: number;
+  readonly snookersRequired: number;
 }
 
 export interface FrameResultSummary {

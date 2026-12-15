@@ -558,7 +558,7 @@ export function computeSnookersStatus(
       isRequired: false,
       trailingSeat: null,
       pointsBehind: 0,
-      snookersCount: 0,
+      snookersRequired: 0,
     };
   }
   const trailingSeat: PlayerSeat = scores[0] < scores[1] ? 0 : 1;
@@ -569,14 +569,14 @@ export function computeSnookersStatus(
       isRequired: false,
       trailingSeat,
       pointsBehind,
-      snookersCount: 0,
+      snookersRequired: 0,
     };
   }
   return {
     isRequired: true,
     trailingSeat,
     pointsBehind,
-    snookersCount: Math.ceil(deficit / 4),
+    snookersRequired: Math.ceil(deficit / 4),
   };
 }
 

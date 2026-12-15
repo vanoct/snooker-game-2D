@@ -113,15 +113,15 @@ describe("L1 MatchSession: 2-player turns, scoring, snookers required, concede, 
       isRequired: true,
       trailingSeat: 1,
       pointsBehind: 20,
-      snookersCount: 2,
+      snookersRequired: 2,
     });
   });
 
-  it("handles concedeFrame and BO3 multi-frame progression with alternating breaker and rematch", () => {
+  it("enforces active-seat-only concede, blocks concede during simulation, and handles BO3/BO5 multi-frame progression & rematch", () => {
     const session = createMatchSession({
       seed: 9004,
       bestOf: 3,
-      openingChoice: 0,
+      openingChoice: 1,
       initialScores: [55, 12],
       initialBalls: [
         { id: 0, kind: "cue", points: 0, x: 1.0, y: 0.889 },
@@ -129,9 +129,34 @@ describe("L1 MatchSession: 2-player turns, scoring, snookers required, concede, 
       ],
     });
 
-    // P2 concedes Frame 1 -> P1 wins Frame 1, match enters FRAME_OVER (1:0 in BO3)
-    expect(session.concedeFrame(1)).toBe(true);
-    const afterF1 = session.getSnapshot();
+    // Non-active player (P1, seat 0) CANNOT concede while it is P2's turn (seat 1)
+    expect(session.concedeFrame(0)).toBe(false);
+
+    // Cannot concede while balls are SIMULATING
+    session.strike({ angleRad: Math.PI, power: 0.12 });
+    session.step(0.02);
+    expect(session.getSnapshot().phase).toBe("SIMULATING");
+    expect(session.concedeFrame(1)).toBe(false);
+    // Settle the foul -> opponent (P1) resolves take-turn so we can test concede cleanly
+    const settledFoul = session.runUntilSettled();
+    expect(settledFoul.match.players[1].frameFoulPointsConceded).toBe(7);
+    expect(settledFoul.match.players[1].matchFoulPointsConceded).toBe(7);
+
+    // On FOUL_DECISION, decisionSeat (P1) can concede or take-turn; let's use a fresh clean BO3 session for Frame 1 -> Frame 2 -> Match Over
+    const bo3 = createMatchSession({
+      seed: 9010,
+      bestOf: 3,
+      openingChoice: 1,
+      initialScores: [55, 12],
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: 1.0, y: 0.889 },
+        { id: 21, kind: "black", points: 7, x: 3.245, y: 0.889 },
+      ],
+    });
+
+    // P2 (activeSeat=1) concedes Frame 1 -> P1 wins Frame 1, match enters FRAME_OVER (1:0 in BO3)
+    expect(bo3.concedeFrame(1)).toBe(true);
+    const afterF1 = bo3.getSnapshot();
     expect(afterF1.phase).toBe("FRAME_OVER");
     expect(afterF1.match.players[0].framesWon).toBe(1);
     expect(afterF1.match.players[1].framesWon).toBe(0);
@@ -139,40 +164,52 @@ describe("L1 MatchSession: 2-player turns, scoring, snookers required, concede, 
     expect(afterF1.match.lastFrameSummary?.reason).toBe("conceded");
     expect(afterF1.match.matchWinnerSeat).toBeNull();
     // Cannot concede again while FRAME_OVER
-    expect(session.concedeFrame(1)).toBe(false);
+    expect(bo3.concedeFrame(1)).toBe(false);
 
-    // Start Frame 2 -> breaker alternates from P1 (0) to P2 (1), full rack resets into PLACING_CUE_BALL
-    expect(session.startNextFrame()).toBe(true);
-    const frame2 = session.getSnapshot();
+    // Start Frame 2 -> breaker alternates from P2 (1) to P1 (0), full rack resets into PLACING_CUE_BALL
+    expect(bo3.startNextFrame()).toBe(true);
+    const frame2 = bo3.getSnapshot();
     expect(frame2.phase).toBe("PLACING_CUE_BALL");
     expect(frame2.match.frameNumber).toBe(2);
-    expect(frame2.match.breakerSeat).toBe(1);
-    expect(frame2.match.activeSeat).toBe(1);
+    expect(frame2.match.breakerSeat).toBe(0);
+    expect(frame2.match.activeSeat).toBe(0);
     expect(frame2.match.players[0].frameScore).toBe(0);
     expect(frame2.match.players[1].frameScore).toBe(0);
     expect(frame2.match.players[0].framesWon).toBe(1);
     expect(frame2.match.frameHistory.length).toBe(1);
 
-    // P2 concedes Frame 2 -> P1 reaches 2 frames (framesToWin=2) -> MATCH_OVER!
-    expect(session.concedeFrame(1)).toBe(true);
-    const afterF2 = session.getSnapshot();
-    expect(afterF2.phase).toBe("MATCH_OVER");
-    expect(afterF2.match.players[0].framesWon).toBe(2);
-    expect(afterF2.match.matchWinnerSeat).toBe(0);
-    expect(afterF2.match.frameHistory.length).toBe(2);
-    expect(session.startNextFrame()).toBe(false);
+    // Active P1 concedes Frame 2 -> tied 1:1 in BO3, still FRAME_OVER
+    expect(bo3.concedeFrame(0)).toBe(true);
+    expect(bo3.getSnapshot().phase).toBe("FRAME_OVER");
+    expect(bo3.getSnapshot().match.players[1].framesWon).toBe(1);
+
+    // Start Frame 3 -> breaker alternates back to P2 (1); P2 concedes -> P1 reaches 2 wins -> MATCH_OVER!
+    expect(bo3.startNextFrame()).toBe(true);
+    expect(bo3.getSnapshot().match.breakerSeat).toBe(1);
+    expect(bo3.concedeFrame(1)).toBe(true);
+    const afterF3 = bo3.getSnapshot();
+    expect(afterF3.phase).toBe("MATCH_OVER");
+    expect(afterF3.match.players[0].framesWon).toBe(2);
+    expect(afterF3.match.matchWinnerSeat).toBe(0);
+    expect(afterF3.match.frameHistory.length).toBe(3);
+    expect(bo3.startNextFrame()).toBe(false);
 
     // Rematch resets framesWon and history cleanly
-    const rematchSnap = session.rematch(9005);
+    const rematchSnap = bo3.rematch(9011);
     expect(rematchSnap.phase).toBe("PLACING_CUE_BALL");
     expect(rematchSnap.match.frameNumber).toBe(1);
     expect(rematchSnap.match.players[0].framesWon).toBe(0);
     expect(rematchSnap.match.players[1].framesWon).toBe(0);
     expect(rematchSnap.match.frameHistory.length).toBe(0);
     expect(rematchSnap.match.matchWinnerSeat).toBeNull();
+
+    // Verify BO5 requires 3 frames to win
+    const bo5 = createMatchSession({ seed: 9012, bestOf: 5, openingChoice: 0 });
+    expect(bo5.getSnapshot().match.bestOf).toBe(5);
+    expect(bo5.getSnapshot().match.framesToWin).toBe(3);
   });
 
-  it("triggers deterministic coin-toss Re-spotted Black on tied final black and resolves frame on pot", () => {
+  it("accumulates multi-ball red->colour break, preserves matchHighestBreak across frames, and resolves normal clearance & Re-spotted Black pot/foul", () => {
     const spots = getTableSpots(STANDARD_TABLE_DIMENSIONS);
     const topRightX = STANDARD_TABLE_DIMENSIONS.width;
     const bX = topRightX - 0.24;
@@ -183,7 +220,65 @@ describe("L1 MatchSession: 2-player turns, scoring, snookers required, concede, 
     const ux = dx / len;
     const uy = dy / len;
 
-    // P1 trails 50 : 57 with only black (7) left -> potting black ties score at 57 : 57!
+    // 1. Multi-ball break (red 1 + black 7 = 8) followed by normal clearance win preserving matchHighestBreak
+    const clearSession = createMatchSession({
+      seed: 9020,
+      bestOf: 3,
+      openingChoice: 0,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: bX - ux * 0.22, y: bY - uy * 0.22 },
+        { id: 1, kind: "red", points: 1, x: bX, y: bY },
+        { id: 21, kind: "black", points: 7, x: topRightX - 0.24, y: STANDARD_TABLE_DIMENSIONS.height - 0.24 },
+      ],
+    });
+    // Pot last red (1) -> any-color (break = 1)
+    clearSession.strike({ angleRad: Math.atan2(uy, ux), power: 0.35, tipOffset: { x: 0, y: -0.45 } });
+    const afterRed = clearSession.runUntilSettled();
+    expect(afterRed.match.players[0].currentBreak).toBe(1);
+    expect(afterRed.match.ballOn).toEqual({ kind: "any-color" });
+
+    // Pot black on any-color (7 -> break = 8, black respots, advances to clearance colour black)
+    const cue1 = afterRed.balls.find((b) => b.kind === "cue")!;
+    const blk1 = afterRed.balls.find((b) => b.kind === "black")!;
+    const brDx = topRightX - blk1.x;
+    const brDy = STANDARD_TABLE_DIMENSIONS.height - blk1.y;
+    const brLen = Math.hypot(brDx, brDy);
+    const r = STANDARD_TABLE_DIMENSIONS.ballRadius;
+    const ghostX = blk1.x - (brDx / brLen) * (2 * r);
+    const ghostY = blk1.y - (brDy / brLen) * (2 * r);
+    clearSession.strike({
+      angleRad: Math.atan2(ghostY - cue1.y, ghostX - cue1.x),
+      power: 0.55,
+      nominatedColor: "black",
+    });
+    const afterBlackAny = clearSession.runUntilSettled();
+    expect(afterBlackAny.match.players[0].currentBreak).toBe(8);
+    expect(afterBlackAny.match.players[0].frameHighestBreak).toBe(8);
+    expect(afterBlackAny.match.players[0].matchHighestBreak).toBe(8);
+
+    // Concede on Frame 1? Even better: test normal clearance win directly on final black!
+    const finalClear = createMatchSession({
+      seed: 9021,
+      bestOf: 3,
+      openingChoice: 0,
+      initialScores: [60, 40],
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: bX - ux * 0.22, y: bY - uy * 0.22 },
+        { id: 21, kind: "black", points: 7, x: bX, y: bY },
+      ],
+    });
+    finalClear.strike({ angleRad: Math.atan2(uy, ux), power: 0.4, tipOffset: { x: 0, y: -0.35 } });
+    const cleared = finalClear.runUntilSettled();
+    expect(cleared.phase).toBe("FRAME_OVER");
+    expect(cleared.match.lastFrameSummary?.reason).toBe("cleared");
+    expect(cleared.match.lastFrameSummary?.winnerSeat).toBe(0);
+    expect(cleared.match.players[0].matchHighestBreak).toBe(7);
+    expect(finalClear.startNextFrame()).toBe(true);
+    // matchHighestBreak persists into Frame 2 while frameHighestBreak resets to 0
+    expect(finalClear.getSnapshot().match.players[0].frameHighestBreak).toBe(0);
+    expect(finalClear.getSnapshot().match.players[0].matchHighestBreak).toBe(7);
+
+    // 2. Tied final black -> deterministic coin-toss Re-spotted Black -> resolved by potting black OR fouling
     const session = createMatchSession({
       seed: 9006,
       bestOf: 1,
@@ -209,17 +304,78 @@ describe("L1 MatchSession: 2-player turns, scoring, snookers required, concede, 
     expect(black.x).toBeCloseTo(spots.black.x, 4);
     expect(black.y).toBeCloseTo(spots.black.y, 4);
 
-    // Toss winner places cue ball in D-Zone and deliberately misses black (foul on Re-spotted Black) -> opponent immediately wins!
+    // Verify Re-spotted Black resolved by fouling -> opponent wins immediately
     const tossWinner = tied.match.respottedBlackTossWinner!;
-    const expectedWinner = tossWinner === 0 ? 1 : 0;
+    const expectedFoulWinner = tossWinner === 0 ? 1 : 0;
     const baulkX = tied.table.baulkLineX;
     const centerY = tied.table.height * 0.5;
     expect(session.placeCueBall(baulkX - 0.1, centerY)).toBe(true);
     session.strike({ angleRad: Math.PI, power: 0.1 });
-    const ended = session.runUntilSettled();
-    expect(ended.phase).toBe("MATCH_OVER");
-    expect(ended.match.matchWinnerSeat).toBe(expectedWinner);
-    expect(ended.match.lastFrameSummary?.reason).toBe("respotted-black");
-    expect(ended.match.lastFrameSummary?.winnerSeat).toBe(expectedWinner);
+    const endedByFoul = session.runUntilSettled();
+    expect(endedByFoul.phase).toBe("MATCH_OVER");
+    expect(endedByFoul.match.matchWinnerSeat).toBe(expectedFoulWinner);
+    expect(endedByFoul.match.lastFrameSummary?.reason).toBe("respotted-black");
+
+    // Verify Re-spotted Black turn switch + legal pot win:
+    // Shot 1: toss winner plays a gentle legal cut moving black toward top-right pocket (no pot -> turn switches)
+    // Shot 2: opponent pots the respotted black into top-right pocket -> MATCH_OVER with reason "respotted-black"!
+    const potSession = createMatchSession({
+      seed: 9006,
+      bestOf: 1,
+      openingChoice: 0,
+      initialScores: [50, 57],
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: bX - ux * 0.22, y: bY - uy * 0.22 },
+        { id: 21, kind: "black", points: 7, x: bX, y: bY },
+      ],
+    });
+    potSession.strike({ angleRad: Math.atan2(uy, ux), power: 0.4, tipOffset: { x: 0, y: -0.35 } });
+    const potTied = potSession.runUntilSettled();
+    const firstShooter = potTied.match.respottedBlackTossWinner!;
+    const secondShooter = firstShooter === 0 ? 1 : 0;
+    const blkSpot = potTied.balls.find((b) => b.kind === "black")!;
+    const pDx = topRightX - blkSpot.x;
+    const pDy = 0 - blkSpot.y;
+    const pLen = Math.hypot(pDx, pDy);
+    const gX = blkSpot.x - (pDx / pLen) * (2 * r);
+    const gY = blkSpot.y - (pDy / pLen) * (2 * r);
+    expect(potSession.placeCueBall(baulkX - 0.05, centerY + 0.24)).toBe(true);
+    const placedCue = potSession.getSnapshot().balls.find((b) => b.kind === "cue")!;
+    potSession.strike({
+      angleRad: Math.atan2(gY - placedCue.y, gX - placedCue.x),
+      power: 0.52,
+    });
+    const afterSafeBlack = potSession.runUntilSettled();
+    expect(afterSafeBlack.phase).toBe("AIMING");
+    expect(afterSafeBlack.match.isRespottedBlack).toBe(true);
+    expect(afterSafeBlack.match.activeSeat).toBe(secondShooter);
+
+    // Shot 2: second shooter pots black into the closest corner pocket cleanly
+    const curCue = afterSafeBlack.balls.find((b) => b.kind === "cue")!;
+    const curBlk = afterSafeBlack.balls.find((b) => b.kind === "black")!;
+    const corners = [
+      { x: topRightX, y: 0 },
+      { x: topRightX, y: STANDARD_TABLE_DIMENSIONS.height },
+      { x: 0, y: 0 },
+      { x: 0, y: STANDARD_TABLE_DIMENSIONS.height },
+    ];
+    const targetPocket = corners.reduce((best, p) =>
+      Math.hypot(p.x - curBlk.x, p.y - curBlk.y) < Math.hypot(best.x - curBlk.x, best.y - curBlk.y)
+        ? p
+        : best,
+    );
+    const kDx = targetPocket.x - curBlk.x;
+    const kDy = targetPocket.y - curBlk.y;
+    const kLen = Math.hypot(kDx, kDy);
+    const kgX = curBlk.x - (kDx / kLen) * (2 * r);
+    const kgY = curBlk.y - (kDy / kLen) * (2 * r);
+    potSession.strike({
+      angleRad: Math.atan2(kgY - curCue.y, kgX - curCue.x),
+      power: 0.45,
+    });
+    const endedByPot = potSession.runUntilSettled();
+    expect(endedByPot.phase).toBe("MATCH_OVER");
+    expect(endedByPot.match.matchWinnerSeat).toBe(secondShooter);
+    expect(endedByPot.match.lastFrameSummary?.reason).toBe("respotted-black");
   });
 });

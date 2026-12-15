@@ -487,12 +487,14 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
       if (phase === "SIMULATING" || phase === "FRAME_OVER" || phase === "MATCH_OVER") {
         return false;
       }
-      const seat =
-        concedingSeat ??
-        (phase === "FOUL_DECISION" && pendingFoulDecision
+      const allowedSeat =
+        phase === "FOUL_DECISION" && pendingFoulDecision
           ? pendingFoulDecision.decisionSeat
-          : activeSeat);
-      completeFrame(otherSeat(seat), "conceded");
+          : activeSeat;
+      if (concedingSeat !== undefined && concedingSeat !== allowedSeat) {
+        return false;
+      }
+      completeFrame(otherSeat(allowedSeat), "conceded");
       return true;
     },
     startNextFrame(): boolean {
