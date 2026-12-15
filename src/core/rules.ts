@@ -8,10 +8,13 @@ import type {
   BallState,
   ColorBallKind,
   CuePlacementPreview,
+  MatchPhase,
   PendingFoulDecision,
   PhysicsEvent,
+  PlayerSeat,
   SessionPhase,
   ShotRuleOutcome,
+  SnookersStatus,
   TableDimensions,
 } from "./types";
 
@@ -518,10 +521,10 @@ export function deriveInitialBallOn(balls: readonly BallState[]): BallOn {
 export function computeRemainingPoints(
   balls: readonly BallState[],
   ballOn: BallOn,
-  phase: SessionPhase,
+  phase: SessionPhase | MatchPhase,
   isRespottedBlack: boolean,
 ): number {
-  if (phase === "FRAME_OVER") {
+  if (phase === "FRAME_OVER" || phase === "MATCH_OVER") {
     return 0;
   }
   if (isRespottedBlack) {
@@ -543,6 +546,38 @@ export function computeRemainingPoints(
   }
 
   return onTableColorsSum;
+}
+
+export function computeSnookersStatus(
+  scores: readonly [number, number],
+  remainingPoints: number,
+  isFrameEnded: boolean,
+): SnookersStatus {
+  if (isFrameEnded || scores[0] === scores[1]) {
+    return {
+      isRequired: false,
+      trailingSeat: null,
+      pointsBehind: 0,
+      snookersCount: 0,
+    };
+  }
+  const trailingSeat: PlayerSeat = scores[0] < scores[1] ? 0 : 1;
+  const pointsBehind = Math.abs(scores[0] - scores[1]);
+  const deficit = pointsBehind - remainingPoints;
+  if (deficit <= 0) {
+    return {
+      isRequired: false,
+      trailingSeat,
+      pointsBehind,
+      snookersCount: 0,
+    };
+  }
+  return {
+    isRequired: true,
+    trailingSeat,
+    pointsBehind,
+    snookersCount: Math.ceil(deficit / 4),
+  };
 }
 
 export interface ShotEvaluationContext {

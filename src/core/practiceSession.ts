@@ -14,8 +14,8 @@ import {
   isColorBall,
   resetBallKinematics,
 } from "./rules";
+import { createShotTrailRecorder } from "./shotTrail";
 import type {
-  BallKind,
   BallOn,
   BallPlacementPreview,
   BallShotTrail,
@@ -39,14 +39,11 @@ import type {
   ShotRuleOutcome,
   StrikeInput,
   TableDimensions,
-  TrailPoint,
   UndoResult,
 } from "./types";
 
 const DEFAULT_MAX_SETTLE_SECONDS = 60;
 const MAX_UNDO_DEPTH = 50;
-const TRAIL_SAMPLE_MIN_DIST_METERS = 0.015;
-const TRAIL_MIN_TOTAL_LENGTH_METERS = 0.01;
 
 interface PreShotMissSnapshot {
   readonly balls: readonly BallSnapshot[];
@@ -73,14 +70,6 @@ interface UndoEntry {
   readonly shotInput: LastShotInput;
 }
 
-interface MutableBallTrail {
-  readonly ballId: number;
-  readonly ballKind: BallKind;
-  readonly points: TrailPoint[];
-  totalLength: number;
-  finished: boolean;
-}
-
 function cloneBallSnapshot(ball: BallState): BallSnapshot {
   return {
     ...ball,
@@ -102,6 +91,7 @@ export function createPracticeSession(
   let mode: PracticeMode = options.mode ?? "free-table";
   let activePreset: RackPresetId = options.preset ?? "standard";
   const geometry = buildTableGeometry(table);
+  const trailRecorder = createShotTrailRecorder();
 
   let currentSeed = options.seed;
   let shotCount = 0;
@@ -111,7 +101,6 @@ export function createPracticeSession(
   let shotEvents: PhysicsEvent[] = [];
   let undoStack: UndoEntry[] = [];
   let lastShotTrail: BallShotTrail[] = [];
-  let activeTrails: Map<number, MutableBallTrail> = new Map();
 
   let highestBreak = 0;
   let frameScore = options.initialScores?.frameScore ?? 0;
@@ -190,85 +179,6 @@ export function createPracticeSession(
     lastShotTrail,
   });
 
-  const startShotTrails = (): void => {
-    activeTrails = new Map();
-    for (const ball of balls) {
-      if (ball.potted) {
-        continue;
-      }
-      activeTrails.set(ball.id, {
-        ballId: ball.id,
-        ballKind: ball.kind,
-        points: [{ x: ball.x, y: ball.y }],
-        totalLength: 0,
-        finished: false,
-      });
-    }
-  };
-
-  const sampleShotTrails = (tickEvents: readonly PhysicsEvent[]): void => {
-    if (activeTrails.size === 0) {
-      return;
-    }
-    const forceBallIds = new Set<number>();
-    const pottedBallIds = new Set<number>();
-    for (const ev of tickEvents) {
-      if (ev.kind === "ball_ball") {
-        forceBallIds.add(ev.ballIdA);
-        forceBallIds.add(ev.ballIdB);
-      } else if (ev.kind === "cushion") {
-        forceBallIds.add(ev.ballId);
-      } else if (ev.kind === "pot") {
-        forceBallIds.add(ev.ballId);
-        pottedBallIds.add(ev.ballId);
-      }
-    }
-
-    for (const ball of balls) {
-      const trail = activeTrails.get(ball.id);
-      if (!trail || trail.finished) {
-        continue;
-      }
-      const lastPt = trail.points[trail.points.length - 1];
-      const segLen = Math.hypot(ball.x - lastPt.x, ball.y - lastPt.y);
-      const isForced = forceBallIds.has(ball.id);
-      if (segLen >= TRAIL_SAMPLE_MIN_DIST_METERS || (isForced && segLen > 1e-4)) {
-        trail.points.push({ x: ball.x, y: ball.y });
-        trail.totalLength += segLen;
-      }
-      if (pottedBallIds.has(ball.id) || ball.potted) {
-        trail.finished = true;
-      }
-    }
-  };
-
-  const commitShotTrails = (): void => {
-    const finalized: BallShotTrail[] = [];
-    for (const ball of balls) {
-      const trail = activeTrails.get(ball.id);
-      if (!trail) {
-        continue;
-      }
-      if (!trail.finished) {
-        const lastPt = trail.points[trail.points.length - 1];
-        const segLen = Math.hypot(ball.x - lastPt.x, ball.y - lastPt.y);
-        if (segLen > 1e-4) {
-          trail.points.push({ x: ball.x, y: ball.y });
-          trail.totalLength += segLen;
-        }
-      }
-      if (trail.points.length >= 2 && trail.totalLength >= TRAIL_MIN_TOTAL_LENGTH_METERS) {
-        finalized.push({
-          ballId: trail.ballId,
-          ballKind: trail.ballKind,
-          points: trail.points,
-        });
-      }
-    }
-    lastShotTrail = finalized;
-    activeTrails = new Map();
-  };
-
   const restoreBallsFromSnapshots = (savedBalls: readonly BallSnapshot[]): void => {
     for (const saved of savedBalls) {
       const target = balls.find((b) => b.id === saved.id);
@@ -283,7 +193,7 @@ export function createPracticeSession(
 
   const finalizeShot = (completedShotEvents: readonly PhysicsEvent[]): void => {
     // Capture final trail endpoints BEFORE rule respot relocates any potted colours
-    commitShotTrails();
+    lastShotTrail = trailRecorder.commit(balls);
 
     if (mode === "rule-break" && activeShotMode === "rule-break") {
       const result = evaluateShotRules({
@@ -361,7 +271,7 @@ export function createPracticeSession(
       tickEvents,
     );
     const stepSubEvents = tickEvents.length > preLen ? tickEvents.slice(preLen) : [];
-    sampleShotTrails(stepSubEvents);
+    trailRecorder.sample(balls, stepSubEvents);
     if (!stillMoving) {
       finalizeShot([...shotEvents, ...tickEvents]);
     }
@@ -399,7 +309,7 @@ export function createPracticeSession(
     lastOutcome = null;
     undoStack = [];
     lastShotTrail = [];
-    activeTrails = new Map();
+    trailRecorder.clear();
     timeAccumulator = 0;
     pendingStepEvents = [];
     recentEvents = [];
@@ -606,7 +516,7 @@ export function createPracticeSession(
       restoreBallsFromSnapshots(entry.tableState.balls);
       shotCount = entry.shotCount;
       lastShotTrail = [...entry.lastShotTrail];
-      activeTrails = new Map();
+      trailRecorder.clear();
       activeShotTargetColor = null;
       activeShotFreeBallId = null;
       timeAccumulator = 0;
@@ -743,7 +653,7 @@ export function createPracticeSession(
         }
       }
 
-      startShotTrails();
+      trailRecorder.start(balls);
       lastShotTrail = [];
 
       const strikeEvent = applyCueStrike(

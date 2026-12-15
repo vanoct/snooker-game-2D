@@ -330,3 +330,119 @@ export interface PracticeSession {
   runUntilSettled(maxSimSeconds?: number): SessionSnapshot;
   resetRack(seed?: number): SessionSnapshot;
 }
+
+export type PlayerSeat = 0 | 1;
+
+export type MatchBestOf = 1 | 3 | 5;
+
+export type MatchOpeningChoice = PlayerSeat | "random";
+
+export type MatchPhase =
+  | "PLACING_CUE_BALL"
+  | "AIMING"
+  | "SIMULATING"
+  | "FOUL_DECISION"
+  | "FRAME_OVER"
+  | "MATCH_OVER";
+
+export type MatchFoulDecisionAction = "take-turn" | "play-again" | "miss" | "free-ball";
+
+export interface MatchPlayerState {
+  readonly seat: PlayerSeat;
+  readonly name: string;
+  readonly frameScore: number;
+  readonly framesWon: number;
+  readonly currentBreak: number;
+  readonly frameHighestBreak: number;
+  readonly matchHighestBreak: number;
+  readonly frameFoulPointsConceded: number;
+  readonly matchFoulPointsConceded: number;
+}
+
+export interface MatchPendingFoulDecision {
+  readonly offenderSeat: PlayerSeat;
+  readonly decisionSeat: PlayerSeat;
+  readonly canCallMiss: boolean;
+  readonly canTakeFreeBall: boolean;
+  readonly nextPhaseOnContinue: "AIMING" | "PLACING_CUE_BALL";
+  readonly eligibleFreeBallIds: readonly number[];
+}
+
+export interface SnookersStatus {
+  readonly isRequired: boolean;
+  readonly trailingSeat: PlayerSeat | null;
+  readonly pointsBehind: number;
+  readonly snookersCount: number;
+}
+
+export interface FrameResultSummary {
+  readonly frameNumber: number;
+  readonly winnerSeat: PlayerSeat;
+  readonly reason: "cleared" | "respotted-black" | "conceded";
+  readonly scores: readonly [number, number];
+  readonly highestBreaks: readonly [number, number];
+  readonly foulPointsConceded: readonly [number, number];
+}
+
+export interface MatchState {
+  readonly bestOf: MatchBestOf;
+  readonly framesToWin: number;
+  readonly frameNumber: number;
+  readonly breakerSeat: PlayerSeat;
+  readonly activeSeat: PlayerSeat;
+  readonly players: readonly [MatchPlayerState, MatchPlayerState];
+  readonly ballOn: BallOn;
+  readonly nominatedColor: ColorBallKind | null;
+  readonly nominationSource: NominationSource;
+  readonly remainingPoints: number;
+  readonly redsRemaining: number;
+  readonly snookers: SnookersStatus;
+  readonly isRespottedBlack: boolean;
+  readonly respottedBlackTossWinner: PlayerSeat | null;
+  readonly isFreeBallActive: boolean;
+  readonly freeBallBallId: number | null;
+  readonly pendingFoulDecision: MatchPendingFoulDecision | null;
+  readonly lastOutcome: ShotRuleOutcome | null;
+  readonly lastFrameSummary: FrameResultSummary | null;
+  readonly frameHistory: readonly FrameResultSummary[];
+  readonly matchWinnerSeat: PlayerSeat | null;
+}
+
+export interface MatchSnapshot {
+  readonly phase: MatchPhase;
+  readonly table: TableDimensions;
+  readonly physics: PhysicsConfig;
+  readonly balls: readonly BallSnapshot[];
+  readonly shotCount: number;
+  readonly recentEvents: readonly PhysicsEvent[];
+  readonly shotEvents: readonly PhysicsEvent[];
+  readonly lastShotTrail: readonly BallShotTrail[];
+  readonly match: MatchState;
+}
+
+export interface MatchSessionOptions {
+  readonly seed: number;
+  readonly playerNames?: readonly [string, string];
+  readonly bestOf?: MatchBestOf;
+  readonly openingChoice?: MatchOpeningChoice;
+  readonly table?: Partial<TableDimensions>;
+  readonly physics?: Partial<PhysicsConfig>;
+  readonly initialBalls?: readonly InitialBallPlacement[];
+  readonly initialScores?: readonly [number, number];
+}
+
+export interface MatchSession {
+  getSnapshot(): MatchSnapshot;
+  computeAimPreview(angleRad: number): AimPreview | null;
+  previewCueBallPlacement(x: number, y: number): CuePlacementPreview;
+  placeCueBall(x: number, y: number): boolean;
+  nominateColor(color: ColorBallKind): boolean;
+  nominateFreeBall(ballId: number): boolean;
+  resolveFoulDecision(action: MatchFoulDecisionAction): boolean;
+  concedeFrame(concedingSeat?: PlayerSeat): boolean;
+  startNextFrame(): boolean;
+  rematch(seed?: number): MatchSnapshot;
+  strike(shot: StrikeInput): void;
+  step(dtSeconds: number, timeScale?: number): MatchSnapshot;
+  runUntilSettled(maxSimSeconds?: number): MatchSnapshot;
+}
