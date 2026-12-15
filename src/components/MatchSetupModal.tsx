@@ -149,7 +149,7 @@ export function MatchSetupModal({ initialConfig, onCancel, onStart }: MatchSetup
         </div>
 
         <p className="match-modal-note">
-          双人对局自动关闭自由摆球与悔杆，犯规后由对手决策（接手打 / Play Again / Miss / 自由球）。
+          双人对局自动关闭自由摆球与悔杆，犯规后由对手决策（接手打 / 让对方重打（Play Again）/ 复位重打（Miss）/ 启用自由球）。
         </p>
 
         <div className="match-modal-actions">

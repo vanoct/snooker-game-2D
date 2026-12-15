@@ -216,6 +216,7 @@ export function App() {
 
   const matchSessionRef = useRef<MatchSession | null>(null);
   const appModeRef = useRef<AppMode>("practice");
+  const practiceGuidelineRef = useRef<GuidelineLevel>("practice");
   const prevMatchSeatRef = useRef<PlayerSeat | null>(null);
   const turnToastTimerRef = useRef<number | null>(null);
   const lastShiftPointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
@@ -272,8 +273,19 @@ export function App() {
   cueBallStyleRef.current = cueBallStyle;
   const showShotTrailRef = useRef<boolean>(showShotTrail);
   showShotTrailRef.current = showShotTrail;
+  const isMatchSummaryOpen =
+    appMode === "local-match" && (matchPhase === "FRAME_OVER" || matchPhase === "MATCH_OVER");
+  const anyModalOpen = isMatchSetupOpen || confirmDialog !== null || isMatchSummaryOpen;
   const isModalOpenRef = useRef<boolean>(false);
-  isModalOpenRef.current = isMatchSetupOpen || confirmDialog !== null;
+  isModalOpenRef.current = anyModalOpen;
+
+  const clearTurnToast = useCallback(() => {
+    if (turnToastTimerRef.current !== null) {
+      window.clearTimeout(turnToastTimerRef.current);
+      turnToastTimerRef.current = null;
+    }
+    setTurnToast(null);
+  }, []);
 
   const showTurnToast = useCallback((message: string) => {
     setTurnToast(message);
@@ -660,6 +672,7 @@ export function App() {
       const actorName = nextSnap.match.players[nextSnap.match.activeSeat].name;
 
       if (nextSnap.phase === "PLACING_CUE_BALL") {
+        clearTurnToast();
         const defPreview = buildDefaultPlacementPreview(ms);
         placementPreviewRef.current = defPreview;
         setIsPlacementValid(defPreview.isValid);
@@ -668,7 +681,6 @@ export function App() {
           isLocked: false,
           preview: null,
         };
-        showTurnToast(`轮到 ${actorName} 在开球区摆球`);
       } else {
         placementPreviewRef.current = null;
         aimRef.current = {
@@ -680,25 +692,28 @@ export function App() {
               ? ms.computeAimPreview(aimRef.current.angleRad)
               : null,
         };
-        showTurnToast(
-          action === "free-ball"
-            ? `${actorName} 启用自由球 · 请先指球`
-            : action === "miss"
+        if (action === "free-ball") {
+          clearTurnToast();
+        } else {
+          showTurnToast(
+            action === "miss"
               ? `复位重打 · 请 ${actorName} 重新击球`
               : action === "play-again"
                 ? `重打当前局面 · 轮到 ${actorName} 击球`
                 : `换手 · 轮到 ${actorName} 击球`,
-        );
+          );
+        }
       }
 
       syncMatchUiFromSnapshot(ms);
     },
-    [showTurnToast, syncMatchUiFromSnapshot],
+    [clearTurnToast, showTurnToast, syncMatchUiFromSnapshot],
   );
 
   const applyMatchFrameStart = useCallback(
     (ms: MatchSession, announceText: string) => {
       clearDragState();
+      clearTurnToast();
       setIsAngleLocked(false);
       tipOffsetRef.current = { x: 0, y: 0 };
       setTipOffset({ x: 0, y: 0 });
@@ -727,15 +742,18 @@ export function App() {
           isLocked: false,
           preview: ms.computeAimPreview(0),
         };
+        showTurnToast(announceText);
       }
       syncMatchUiFromSnapshot(ms);
-      showTurnToast(announceText);
     },
-    [clearDragState, showTurnToast, syncMatchUiFromSnapshot],
+    [clearDragState, clearTurnToast, showTurnToast, syncMatchUiFromSnapshot],
   );
 
   const handleStartLocalMatch = useCallback(
     (config: LocalMatchConfig) => {
+      if (appModeRef.current === "practice") {
+        practiceGuidelineRef.current = aimRef.current.guidelineLevel;
+      }
       setMatchConfig(config);
       setIsMatchSetupOpen(false);
       setConfirmDialog(null);
@@ -800,9 +818,10 @@ export function App() {
 
   const exitLocalMatchToPractice = useCallback(() => {
     setConfirmDialog(null);
-    setTurnToast(null);
+    clearTurnToast();
     clearDragState();
     setIsAngleLocked(false);
+    handleGuidelineChange(practiceGuidelineRef.current);
     appModeRef.current = "practice";
     setAppMode("practice");
     matchSessionRef.current = null;
@@ -833,7 +852,7 @@ export function App() {
       }
       syncUiFromSnapshot(ps);
     }
-  }, [clearDragState, syncUiFromSnapshot]);
+  }, [clearDragState, clearTurnToast, handleGuidelineChange, syncUiFromSnapshot]);
 
   const handleRequestExitToPractice = useCallback(() => {
     const ms = matchSessionRef.current;
@@ -897,13 +916,14 @@ export function App() {
         return;
       }
       if (active.session.placeCueBall(x, y)) {
+        clearTurnToast();
         placementPreviewRef.current = null;
         hasFineTunedRef.current = false;
         updateAimAngle(0);
         syncActiveSessionUi();
       }
     },
-    [readActiveTurnState, syncActiveSessionUi, updateAimAngle],
+    [clearTurnToast, readActiveTurnState, syncActiveSessionUi, updateAimAngle],
   );
 
   const confirmCurrentCuePlacement = useCallback(() => {
@@ -1205,16 +1225,18 @@ export function App() {
 
         if ("match" in snapshot) {
           const curSeat = snapshot.match.activeSeat;
-          if (
-            prevPhaseRef.current === "SIMULATING" &&
-            (snapshot.phase === "AIMING" || snapshot.phase === "PLACING_CUE_BALL")
-          ) {
-            const activeName = snapshot.match.players[curSeat].name;
-            if (snapshot.match.isRespottedBlack && snapshot.phase === "PLACING_CUE_BALL") {
-              showTurnToast(`平分争黑！掷币由 ${activeName} 先手在开球区摆球`);
-            } else if (prevMatchSeatRef.current !== null && prevMatchSeatRef.current !== curSeat) {
-              showTurnToast(`换手 · 轮到 ${activeName} 击球`);
+          if (prevPhaseRef.current === "SIMULATING" && snapshot.phase === "AIMING") {
+            if (prevMatchSeatRef.current !== null && prevMatchSeatRef.current !== curSeat) {
+              showTurnToast(`换手 · 轮到 ${snapshot.match.players[curSeat].name} 击球`);
             }
+          } else if (
+            prevPhaseRef.current === "SIMULATING" &&
+            (snapshot.phase === "PLACING_CUE_BALL" ||
+              snapshot.phase === "FOUL_DECISION" ||
+              snapshot.phase === "FRAME_OVER" ||
+              snapshot.phase === "MATCH_OVER")
+          ) {
+            clearTurnToast();
           }
           prevMatchSeatRef.current = curSeat;
           syncMatchUiFromSnapshot(activeSession as MatchSession);
@@ -1348,7 +1370,7 @@ export function App() {
       observer.disconnect();
       window.removeEventListener("resize", rebuildCanvasSize);
     };
-  }, [rebuildCanvasSize, showTurnToast, syncMatchUiFromSnapshot, syncUiFromSnapshot]);
+  }, [clearTurnToast, rebuildCanvasSize, showTurnToast, syncMatchUiFromSnapshot, syncUiFromSnapshot]);
 
   const getPointerCoords = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -1915,7 +1937,7 @@ export function App() {
       : matchState.activeSeat
     : 0;
 
-  const controlsDisabled = activePhase !== "AIMING" || awaitingFreeBallNomination;
+  const controlsDisabled = activePhase !== "AIMING" || awaitingFreeBallNomination || anyModalOpen;
   const canvasCursorClass =
     isDraggingBall
       ? isDragValid
@@ -2512,7 +2534,11 @@ export function App() {
           </div>
         )}
 
-        {isLocalMatch && turnToast && !stageNotice && matchPhase !== "FOUL_DECISION" && (
+        {isLocalMatch &&
+          turnToast &&
+          !stageNotice &&
+          !activeIsFreeBall &&
+          matchPhase === "AIMING" && (
           <div className="turn-switch-toast" role="status" aria-live="polite">
             {turnToast}
           </div>
@@ -2535,66 +2561,6 @@ export function App() {
 
         {isFastForwarding && activePhase === "SIMULATING" && (
           <div className="stage-badge ff-badge">3× 无损快进中 · 松开 Space 恢复常速</div>
-        )}
-
-        {isLocalMatch && (
-          <MatchSummaryModal
-            phase={matchPhase}
-            match={matchState}
-            onStartNextFrame={handleStartNextMatchFrame}
-            onRematch={handleRematchLocalMatch}
-            onOpenNewSetup={() => setIsMatchSetupOpen(true)}
-            onExitToPractice={exitLocalMatchToPractice}
-          />
-        )}
-
-        {isMatchSetupOpen && (
-          <MatchSetupModal
-            initialConfig={matchConfig}
-            onCancel={() => setIsMatchSetupOpen(false)}
-            onStart={handleStartLocalMatch}
-          />
-        )}
-
-        {confirmDialog !== null && isLocalMatch && (
-          <div className="modal-backdrop" role="presentation" onClick={() => setConfirmDialog(null)}>
-            <section
-              className="match-modal confirm-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-label={confirmDialog === "concede" ? "确认认输本局" : "确认返回单人练球"}
-              onClick={(event) => event.stopPropagation()}
-            >
-              <div className="match-modal-header">
-                <h2>{confirmDialog === "concede" ? "确认认输本局？" : "返回单人自由练球？"}</h2>
-              </div>
-              <p className="confirm-modal-desc">
-                {confirmDialog === "concede"
-                  ? `确认由 ${matchState.players[matchConcedeActorSeat].name} 主动认输第 ${matchState.frameNumber} 局，立即将本局判给 ${matchState.players[matchConcedeActorSeat === 0 ? 1 : 0].name}？`
-                  : "当前双人对局尚未结束，离开后本场比分与局数将不会保留，确定返回单人练球吗？"}
-              </p>
-              <div className="match-modal-actions">
-                <button
-                  type="button"
-                  className="foul-btn primary"
-                  onClick={() => setConfirmDialog(null)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="foul-btn danger"
-                  onClick={
-                    confirmDialog === "concede"
-                      ? handleConfirmConcede
-                      : exitLocalMatchToPractice
-                  }
-                >
-                  {confirmDialog === "concede" ? "确认认输" : "确认返回"}
-                </button>
-              </div>
-            </section>
-          </div>
         )}
       </main>
 
@@ -2629,7 +2595,7 @@ export function App() {
             >
               {describePowerPace(powerRatio)}
             </span>
-            {isAngleLocked && activePhase === "AIMING" && (
+            {isAngleLocked && activePhase === "AIMING" && !anyModalOpen && (
               <button type="button" className="unlock-btn" onClick={unlockAim}>
                 解锁方向
               </button>
@@ -2644,6 +2610,66 @@ export function App() {
           />
         </div>
       </footer>
+
+      {isLocalMatch && (
+        <MatchSummaryModal
+          phase={matchPhase}
+          match={matchState}
+          onStartNextFrame={handleStartNextMatchFrame}
+          onRematch={handleRematchLocalMatch}
+          onOpenNewSetup={() => setIsMatchSetupOpen(true)}
+          onExitToPractice={handleRequestExitToPractice}
+        />
+      )}
+
+      {isMatchSetupOpen && (
+        <MatchSetupModal
+          initialConfig={matchConfig}
+          onCancel={() => setIsMatchSetupOpen(false)}
+          onStart={handleStartLocalMatch}
+        />
+      )}
+
+      {confirmDialog !== null && isLocalMatch && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setConfirmDialog(null)}>
+          <section
+            className="match-modal confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={confirmDialog === "concede" ? "确认认输本局" : "确认返回单人练球"}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="match-modal-header">
+              <h2>{confirmDialog === "concede" ? "确认认输本局？" : "返回单人自由练球？"}</h2>
+            </div>
+            <p className="confirm-modal-desc">
+              {confirmDialog === "concede"
+                ? `确认由 ${matchState.players[matchConcedeActorSeat].name} 主动认输第 ${matchState.frameNumber} 局，立即将本局判给 ${matchState.players[matchConcedeActorSeat === 0 ? 1 : 0].name}？`
+                : "当前双人对局尚未结束，离开后本场比分与局数将不会保留，确定返回单人练球吗？"}
+            </p>
+            <div className="match-modal-actions">
+              <button
+                type="button"
+                className="foul-btn primary"
+                onClick={() => setConfirmDialog(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="foul-btn danger"
+                onClick={
+                  confirmDialog === "concede"
+                    ? handleConfirmConcede
+                    : exitLocalMatchToPractice
+                }
+              >
+                {confirmDialog === "concede" ? "确认认输" : "确认返回"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

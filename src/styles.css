@@ -982,25 +982,29 @@ body,
 }
 
 .match-top-bar {
-  gap: 12px;
+  gap: 8px;
+  padding: 0 12px;
 }
 
 .match-scoreboard {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .player-score-card {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
+  gap: 6px;
+  padding: 3px 8px;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.1);
+  min-width: 0;
+  flex-shrink: 1;
   transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
 
@@ -1024,10 +1028,10 @@ body,
 }
 
 .player-name {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: #e2e8f0;
-  max-width: 112px;
+  max-width: 88px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1061,8 +1065,39 @@ body,
 .match-center-meta {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.match-center-meta .ball-on-pill {
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.match-bar-actions {
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.match-bar-actions .volume-slider {
+  width: 44px;
+}
+
+@media (max-width: 1380px) {
+  .match-top-bar .player-name {
+    max-width: 64px;
+  }
+
+  .match-center-meta .ball-on-pill {
+    max-width: 132px;
+    padding: 3px 7px;
+  }
+
+  .match-bar-actions .volume-slider {
+    width: 36px;
+  }
 }
 
 .frames-score-pill {
@@ -1155,7 +1190,7 @@ body,
 }
 
 .modal-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background: rgba(4, 9, 13, 0.68);
   backdrop-filter: blur(6px);
@@ -1163,7 +1198,7 @@ body,
   align-items: center;
   justify-content: center;
   padding: 16px;
-  z-index: 15;
+  z-index: 40;
 }
 
 .match-modal {
