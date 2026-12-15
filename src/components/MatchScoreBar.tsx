@@ -43,7 +43,7 @@ export function MatchScoreBar({
     <header className="top-bar match-top-bar">
       <div className="match-scoreboard" aria-label="双人对局计分板">
         <div
-          className={`player-score-card ${activeIndicatorSeat === 0 && phase !== "FRAME_OVER" && phase !== "MATCH_OVER" ? "is-active" : ""}`}
+          className={`player-score-card seat-0 ${activeIndicatorSeat === 0 && phase !== "FRAME_OVER" && phase !== "MATCH_OVER" ? "is-active" : ""}`}
         >
           <span className="player-turn-dot" />
           <span className="player-name" title={p0.name}>
@@ -79,7 +79,7 @@ export function MatchScoreBar({
         </div>
 
         <div
-          className={`player-score-card is-right ${activeIndicatorSeat === 1 && phase !== "FRAME_OVER" && phase !== "MATCH_OVER" ? "is-active" : ""}`}
+          className={`player-score-card seat-1 is-right ${activeIndicatorSeat === 1 && phase !== "FRAME_OVER" && phase !== "MATCH_OVER" ? "is-active" : ""}`}
         >
           <strong className="player-frame-score">{p1.frameScore}</strong>
           {p1.currentBreak > 0 && (

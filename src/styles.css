@@ -1014,6 +1014,12 @@ body,
   box-shadow: 0 0 14px rgba(16, 185, 129, 0.22);
 }
 
+.player-score-card.seat-1.is-active {
+  background: rgba(14, 165, 233, 0.18);
+  border-color: rgba(56, 189, 248, 0.7);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.24);
+}
+
 .player-turn-dot {
   width: 7px;
   height: 7px;
@@ -1025,6 +1031,11 @@ body,
 .player-score-card.is-active .player-turn-dot {
   background: #34d399;
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+}
+
+.player-score-card.seat-1.is-active .player-turn-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
 }
 
 .player-name {
@@ -1171,22 +1182,73 @@ body,
   background: rgba(239, 68, 68, 0.38);
 }
 
-.turn-switch-toast {
+.active-turn-pill {
   position: absolute;
-  top: 14px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 6px 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 15px;
   border-radius: 999px;
-  background: rgba(8, 30, 24, 0.92);
-  border: 1px solid rgba(52, 211, 153, 0.65);
-  color: #a7f3d0;
+  background: rgba(8, 22, 20, 0.88);
+  border: 1px solid rgba(52, 211, 153, 0.58);
+  color: #d1fae5;
   font-size: 13px;
   font-weight: 600;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.44);
   backdrop-filter: blur(8px);
   pointer-events: none;
-  z-index: 6;
+  z-index: 5;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.active-turn-pill.seat-1 {
+  background: rgba(8, 20, 32, 0.88);
+  border-color: rgba(56, 189, 248, 0.62);
+  color: #e0f2fe;
+}
+
+.active-turn-pill.is-turn-change {
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.35), 0 10px 26px rgba(0, 0, 0, 0.52);
+  border-color: rgba(250, 204, 21, 0.8);
+}
+
+.active-turn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+  flex-shrink: 0;
+}
+
+.active-turn-pill.seat-1 .active-turn-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+}
+
+.active-turn-label {
+  font-size: 12px;
+  opacity: 0.82;
+}
+
+.active-turn-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.active-turn-break {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.2);
+  border: 1px solid rgba(250, 204, 21, 0.48);
+  color: #fde047;
+  font-variant-numeric: tabular-nums;
 }
 
 .modal-backdrop {

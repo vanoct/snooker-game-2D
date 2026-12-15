@@ -2535,12 +2535,30 @@ export function App() {
         )}
 
         {isLocalMatch &&
-          turnToast &&
           !stageNotice &&
           !activeIsFreeBall &&
-          matchPhase === "AIMING" && (
-          <div className="turn-switch-toast" role="status" aria-live="polite">
-            {turnToast}
+          (matchPhase === "AIMING" || matchPhase === "SIMULATING") && (
+          <div
+            className={`active-turn-pill seat-${matchState.activeSeat} ${turnToast && matchPhase === "AIMING" ? "is-turn-change" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
+            <span className="active-turn-dot" />
+            {turnToast && matchPhase === "AIMING" ? (
+              <span>{turnToast}</span>
+            ) : (
+              <>
+                <span className="active-turn-label">
+                  {matchPhase === "SIMULATING" ? "正在击球" : "当前击球"}
+                </span>
+                <strong className="active-turn-name">{matchActivePlayerName}</strong>
+                {matchState.players[matchState.activeSeat].currentBreak > 0 && (
+                  <span className="active-turn-break">
+                    单杆 {matchState.players[matchState.activeSeat].currentBreak}
+                  </span>
+                )}
+              </>
+            )}
           </div>
         )}
 
