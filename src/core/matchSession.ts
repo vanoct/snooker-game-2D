@@ -175,14 +175,21 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
   let frameHistory: FrameResultSummary[] = [];
   let matchWinnerSeat: PlayerSeat | null = null;
 
-  const buildMatchState = (): MatchState => {
-    const isFrameEnded = phase === "FRAME_OVER" || phase === "MATCH_OVER";
-    const remainingPoints = computeRemainingPoints(balls, ballOn, phase, isRespottedBlack);
-    const snookers = computeSnookersStatus(
-      [players[0].frameScore, players[1].frameScore],
+  const getCurrentSnookers = (targetPhase: MatchPhase) => {
+    const isFrameEnded = targetPhase === "FRAME_OVER" || targetPhase === "MATCH_OVER";
+    const remainingPoints = computeRemainingPoints(balls, ballOn, targetPhase, isRespottedBlack);
+    return {
       remainingPoints,
-      isFrameEnded,
-    );
+      snookers: computeSnookersStatus(
+        [players[0].frameScore, players[1].frameScore],
+        remainingPoints,
+        isFrameEnded,
+      ),
+    };
+  };
+
+  const buildMatchState = (): MatchState => {
+    const { remainingPoints, snookers } = getCurrentSnookers(phase);
     return Object.freeze({
       bestOf,
       framesToWin,
@@ -395,12 +402,7 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
       const cuePotted = completedShotEvents.some(
         (ev) => ev.kind === "pot" && balls.find((b) => b.id === ev.ballId)?.kind === "cue",
       );
-      const remainingAfter = computeRemainingPoints(balls, ballOn, "FOUL_DECISION", isRespottedBlack);
-      const snookersAfter = computeSnookersStatus(
-        [players[0].frameScore, players[1].frameScore],
-        remainingAfter,
-        false,
-      );
+      const { snookers: snookersAfter } = getCurrentSnookers("FOUL_DECISION");
       const snookersBlockedMiss =
         (preShotMissSnapshot?.wasSnookersRequired ?? false) || snookersAfter.isRequired;
       pendingFoulDecision = {
@@ -504,18 +506,11 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
       if (phase !== "FOUL_DECISION" || !pendingFoulDecision) {
         return false;
       }
-      if (action === "take-turn") {
-        activeSeat = pendingFoulDecision.decisionSeat;
-        phase = pendingFoulDecision.nextPhaseOnContinue;
-        pendingFoulDecision = null;
-        preShotMissSnapshot = null;
-        isFreeBallActive = false;
-        freeBallBallId = null;
-        refreshCachedMatch();
-        return true;
-      }
-      if (action === "play-again") {
-        activeSeat = pendingFoulDecision.offenderSeat;
+      if (action === "take-turn" || action === "play-again") {
+        activeSeat =
+          action === "take-turn"
+            ? pendingFoulDecision.decisionSeat
+            : pendingFoulDecision.offenderSeat;
         phase = pendingFoulDecision.nextPhaseOnContinue;
         pendingFoulDecision = null;
         preShotMissSnapshot = null;
@@ -619,12 +614,7 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
         return;
       }
 
-      const remainingBefore = computeRemainingPoints(balls, ballOn, phase, isRespottedBlack);
-      const snookersBefore = computeSnookersStatus(
-        [players[0].frameScore, players[1].frameScore],
-        remainingBefore,
-        false,
-      );
+      const { snookers: snookersBefore } = getCurrentSnookers(phase);
       preShotMissSnapshot = {
         balls: balls.map(cloneBallSnapshot),
         ballOn,

@@ -44,6 +44,23 @@ describe("L2 MatchSession: WPBSA opponent foul decisions (take-turn, play-again,
     expect(playAgainSnap.match.activeSeat).toBe(0);
     expect(playAgainSnap.match.isFreeBallActive).toBe(false);
 
+    // Scenario A2: Scratch + "take-turn" -> opponent (P2, seat 1) enters PLACING_CUE_BALL in D-Zone!
+    const scratchTakeSession = createMatchSession({
+      seed: 9101,
+      openingChoice: 0,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: rX - ux * 0.22, y: rY - uy * 0.22 },
+        { id: 1, kind: "red", points: 1, x: rX, y: rY },
+        { id: 2, kind: "red", points: 1, x: 1.5, y: 0.889 },
+        { id: 21, kind: "black", points: 7, x: spots.black.x, y: spots.black.y },
+      ],
+    });
+    scratchTakeSession.strike({ angleRad: Math.atan2(uy, ux), power: 0.65, tipOffset: { x: 0, y: 0.8 } });
+    scratchTakeSession.runUntilSettled();
+    expect(scratchTakeSession.resolveFoulDecision("take-turn")).toBe(true);
+    expect(scratchTakeSession.getSnapshot().phase).toBe("PLACING_CUE_BALL");
+    expect(scratchTakeSession.getSnapshot().match.activeSeat).toBe(1);
+
     // Scenario B: P1 hits wrong ball (blue=5) -> P2 chooses "take-turn" -> P2 takes over in AIMING
     const takeSession = createMatchSession({
       seed: 9102,
@@ -105,10 +122,37 @@ describe("L2 MatchSession: WPBSA opponent foul decisions (take-turn, play-again,
     expect(foul2.match.players[1].frameScore).toBe(10);
     expect(foul2.match.pendingFoulDecision?.canCallMiss).toBe(true);
     expect(session.resolveFoulDecision("miss")).toBe(true);
-    expect(session.getSnapshot().match.activeSeat).toBe(0);
-    expect(session.getSnapshot().match.players[1].frameScore).toBe(10);
+    const afterMiss2 = session.getSnapshot();
+    expect(afterMiss2.match.activeSeat).toBe(0);
+    expect(afterMiss2.match.players[1].frameScore).toBe(10);
+    for (const pre of before.balls) {
+      const cur = afterMiss2.balls.find((b) => b.id === pre.id)!;
+      expect(cur.x).toBeCloseTo(pre.x, 8);
+      expect(cur.y).toBeCloseTo(pre.y, 8);
+      expect(cur.potted).toBe(pre.potted);
+    }
 
-    // 2. When already in Snookers Required (diff > remainingPoints), Miss MUST be disabled (canCallMiss === false)!
+    // 2. Foul penalty pushing score across Snookers Required threshold (not snookered before -> snookered after) MUST disable Miss!
+    // Pink (6) + Black (7) => remaining = 13. Scores 22 : 10 => diff = 12 <= 13 (NOT snookers required before shot).
+    // P2 misses pink (+6 to P1 => 28 : 10 => diff = 18 > 13 => snookers required AFTER foul -> canCallMiss MUST be false!).
+    const crossingSnookersSession = createMatchSession({
+      seed: 9108,
+      openingChoice: 1,
+      initialScores: [22, 10],
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: 1.0, y: 0.889 },
+        { id: 20, kind: "pink", points: 6, x: spots.pink.x, y: spots.pink.y },
+        { id: 21, kind: "black", points: 7, x: spots.black.x, y: spots.black.y },
+      ],
+    });
+    expect(crossingSnookersSession.getSnapshot().match.snookers.isRequired).toBe(false);
+    crossingSnookersSession.strike({ angleRad: Math.PI, power: 0.1 });
+    const afterCross = crossingSnookersSession.runUntilSettled();
+    expect(afterCross.match.snookers.isRequired).toBe(true);
+    expect(afterCross.match.pendingFoulDecision?.canCallMiss).toBe(false);
+    expect(crossingSnookersSession.resolveFoulDecision("miss")).toBe(false);
+
+    // 3. When already in Snookers Required (diff > remainingPoints), Miss MUST be disabled (canCallMiss === false)!
     // Pink (6) + Black (7) => remaining = 13. Scores 40 : 20 => diff = 20 > 13 => snookers required!
     const snookeredScoreSession = createMatchSession({
       seed: 9104,
@@ -129,6 +173,7 @@ describe("L2 MatchSession: WPBSA opponent foul decisions (take-turn, play-again,
     expect(snookeredScoreSession.resolveFoulDecision("miss")).toBe(false);
     // Opponent can still choose play-again or take-turn
     expect(snookeredScoreSession.resolveFoulDecision("play-again")).toBe(true);
+    expect(snookeredScoreSession.getSnapshot().phase).toBe("AIMING");
     expect(snookeredScoreSession.getSnapshot().match.activeSeat).toBe(1);
   });
 
@@ -167,6 +212,7 @@ describe("L2 MatchSession: WPBSA opponent foul decisions (take-turn, play-again,
     const paFoul = paSession.runUntilSettled();
     expect(paFoul.match.pendingFoulDecision?.canTakeFreeBall).toBe(true);
     expect(paSession.resolveFoulDecision("play-again")).toBe(true);
+    expect(paSession.getSnapshot().phase).toBe("AIMING");
     expect(paSession.getSnapshot().match.activeSeat).toBe(0);
     expect(paSession.getSnapshot().match.isFreeBallActive).toBe(false);
 
