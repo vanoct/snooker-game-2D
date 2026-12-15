@@ -9,10 +9,13 @@ import type {
   BallSnapshot,
   ColorBallKind,
   CuePlacementPreview,
+  MatchSnapshot,
   PocketId,
   SessionSnapshot,
   TableDimensions,
 } from "../core/types";
+
+export type TableRenderSnapshot = SessionSnapshot | MatchSnapshot;
 import { applyCameraTransform, type CameraState } from "./camera";
 import { type TableViewport, worldToCanvas } from "./tableLayout";
 
@@ -1070,7 +1073,7 @@ function drawCueAndAim(
 function drawCushionImpacts(
   ctx: CanvasRenderingContext2D,
   impacts: readonly CushionImpactVisual[],
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   radiusPx: number,
   vp: TableViewport,
   nowMs: number,
@@ -1155,7 +1158,7 @@ function drawPocketLoupeInset(
   ctx: CanvasRenderingContext2D,
   staticTableCanvas: HTMLCanvasElement,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   aim: AimVisualState,
   cueBallStyle: CueBallStyle,
 ): void {
@@ -1306,7 +1309,7 @@ function drawPocketLoupeInset(
 function drawPlacementPreviewBall(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   preview: CuePlacementPreview,
   ballId: number,
   ballKind: BallKind,
@@ -1376,7 +1379,7 @@ function drawPlacementPreviewBall(
 function drawDZonePlacementOverlay(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   preview: CuePlacementPreview,
   radiusPx: number,
   cueBallStyle: CueBallStyle,
@@ -1445,7 +1448,7 @@ function drawBallBadge(
 function drawColorTargetHighlight(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   highlighted: NonNullable<RuleVisualState["highlightedColor"]>,
   radiusPx: number,
   cameraZoom: number,
@@ -1503,7 +1506,7 @@ function drawColorTargetHighlight(
 function drawFreeBallOverlay(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   freeBall: NonNullable<RuleVisualState["freeBall"]>,
   radiusPx: number,
   cameraZoom: number,
@@ -1562,7 +1565,7 @@ function drawFreeBallOverlay(
 function drawShotTrails(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   cameraZoom: number,
 ): void {
   if (snapshot.lastShotTrail.length === 0) {
@@ -1611,7 +1614,7 @@ function drawShotTrails(
 function drawFreeTableDragOverlay(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   drag: FreeTableDragVisual,
   radiusPx: number,
   cueBallStyle: CueBallStyle,
@@ -1634,7 +1637,7 @@ export function renderTableFrame(
   ctx: CanvasRenderingContext2D,
   staticTableCanvas: HTMLCanvasElement,
   vp: TableViewport,
-  snapshot: SessionSnapshot,
+  snapshot: TableRenderSnapshot,
   aim: AimVisualState,
   cueBallStyle: CueBallStyle = "classic",
   cushionImpacts: readonly CushionImpactVisual[] = [],
@@ -1707,7 +1710,9 @@ export function renderTableFrame(
   }
 
   const awaitingFreeBallNomination =
-    snapshot.rules.isFreeBallActive && snapshot.rules.freeBallBallId === null;
+    "rules" in snapshot
+      ? snapshot.rules.isFreeBallActive && snapshot.rules.freeBallBallId === null
+      : snapshot.match.isFreeBallActive && snapshot.match.freeBallBallId === null;
   const isDraggingBall = Boolean(ruleVisuals?.dragPlacement);
 
   if (snapshot.phase === "AIMING" && !isDraggingBall && ruleVisuals?.freeBall) {

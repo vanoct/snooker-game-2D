@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createSnookerSoundEngine, type SnookerSoundEngine } from "./audio/soundEngine";
 import { CueTipControl } from "./components/CueTipControl";
+import { MatchScoreBar } from "./components/MatchScoreBar";
+import { type LocalMatchConfig, MatchSetupModal } from "./components/MatchSetupModal";
+import { MatchSummaryModal } from "./components/MatchSummaryModal";
+import { createMatchSession } from "./core/matchSession";
 import { createPracticeSession } from "./core/practiceSession";
 import { RACK_PRESET_LABELS_ZH } from "./core/rack";
 import {
@@ -15,15 +19,26 @@ import {
 } from "./core/rules";
 import type {
   BallKind,
+  BallOn,
+  BallSnapshot,
   ColorBallKind,
   CuePlacementPreview,
   CueTipOffset,
   FoulDecisionAction,
+  MatchFoulDecisionAction,
+  MatchPhase,
+  MatchSession,
+  MatchSnapshot,
+  MatchState,
+  NominationSource,
+  PlayerSeat,
   PracticeMode,
   PracticeSession,
   RackPresetId,
   RuleState,
   SessionPhase,
+  SessionSnapshot,
+  TableDimensions,
 } from "./core/types";
 import {
   type CameraState,
@@ -95,7 +110,33 @@ function describePowerPace(powerRatio: number): string {
   return "爆冲";
 }
 
-function buildDefaultPlacementPreview(session: PracticeSession): CuePlacementPreview {
+const DEFAULT_LOCAL_MATCH_CONFIG: LocalMatchConfig = {
+  playerNames: ["玩家 1", "玩家 2"],
+  bestOf: 1,
+  openingChoice: "random",
+  guidelineLevel: "standard",
+};
+
+type AppMode = "practice" | "local-match";
+type ActiveSession = PracticeSession | MatchSession;
+
+interface ActiveTurnState {
+  readonly kind: AppMode;
+  readonly session: ActiveSession;
+  readonly snapshot: SessionSnapshot | MatchSnapshot;
+  readonly phase: SessionPhase | MatchPhase;
+  readonly table: TableDimensions;
+  readonly balls: readonly BallSnapshot[];
+  readonly ballOn: BallOn;
+  readonly nominatedColor: ColorBallKind | null;
+  readonly nominationSource: NominationSource;
+  readonly isFreeBallActive: boolean;
+  readonly freeBallBallId: number | null;
+  readonly isRuleEnforced: boolean;
+  readonly isPracticeFreeTable: boolean;
+}
+
+function buildDefaultPlacementPreview(session: ActiveSession): CuePlacementPreview {
   const snap = session.getSnapshot();
   const defPos = findDefaultDZonePlacement(snap.balls, snap.table);
   return session.previewCueBallPlacement(defPos.x, defPos.y);
@@ -125,15 +166,19 @@ interface ActiveDragState {
 }
 
 function resolveHighlightedColor(
-  rules: RuleState,
+  state: {
+    readonly ballOn: BallOn;
+    readonly nominationSource: NominationSource;
+    readonly nominatedColor: ColorBallKind | null;
+  },
   aim: AimVisualState,
 ): RuleVisualState["highlightedColor"] {
-  if (rules.ballOn.kind === "color") {
-    return { color: rules.ballOn.color, source: "clearance" };
+  if (state.ballOn.kind === "color") {
+    return { color: state.ballOn.color, source: "clearance" };
   }
-  if (rules.ballOn.kind === "any-color") {
-    if (rules.nominationSource === "manual" && rules.nominatedColor !== null) {
-      return { color: rules.nominatedColor, source: "manual" };
+  if (state.ballOn.kind === "any-color") {
+    if (state.nominationSource === "manual" && state.nominatedColor !== null) {
+      return { color: state.nominatedColor, source: "manual" };
     }
     if (aim.preview && aim.preview.hit.kind === "ball" && isColorBall(aim.preview.hit.ballKind)) {
       return { color: aim.preview.hit.ballKind, source: "auto" };
@@ -169,9 +214,13 @@ export function App() {
       : null,
   );
 
+  const matchSessionRef = useRef<MatchSession | null>(null);
+  const appModeRef = useRef<AppMode>("practice");
+  const prevMatchSeatRef = useRef<PlayerSeat | null>(null);
+  const turnToastTimerRef = useRef<number | null>(null);
   const lastShiftPointerRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const hasFineTunedRef = useRef<boolean>(false);
-  const prevPhaseRef = useRef<SessionPhase>(initialSnapshot.phase);
+  const prevPhaseRef = useRef<SessionPhase | MatchPhase>(initialSnapshot.phase);
   const loupeHeldRef = useRef<boolean>(false);
   const fastForwardHeldRef = useRef<boolean>(false);
   const dragStateRef = useRef<ActiveDragState | null>(null);
@@ -184,8 +233,15 @@ export function App() {
     preview: sessionRef.current.computeAimPreview(0),
   });
 
+  const [appMode, setAppMode] = useState<AppMode>("practice");
   const [phase, setPhase] = useState<SessionPhase>(initialSnapshot.phase);
   const [rules, setRules] = useState<RuleState>(initialSnapshot.rules);
+  const [matchPhase, setMatchPhase] = useState<MatchPhase>("PLACING_CUE_BALL");
+  const [matchState, setMatchState] = useState<MatchState | null>(null);
+  const [matchConfig, setMatchConfig] = useState<LocalMatchConfig>(DEFAULT_LOCAL_MATCH_CONFIG);
+  const [isMatchSetupOpen, setIsMatchSetupOpen] = useState<boolean>(false);
+  const [confirmDialog, setConfirmDialog] = useState<"concede" | "exit-match" | null>(null);
+  const [turnToast, setTurnToast] = useState<string | null>(null);
   const [activePreset, setActivePreset] = useState<RackPresetId>(initialSnapshot.activePreset);
   const [undoDepth, setUndoDepth] = useState<number>(initialSnapshot.undoDepth);
   const [pottedTrayItems, setPottedTrayItems] = useState<readonly PottedTrayItem[]>([]);
@@ -216,47 +272,107 @@ export function App() {
   cueBallStyleRef.current = cueBallStyle;
   const showShotTrailRef = useRef<boolean>(showShotTrail);
   showShotTrailRef.current = showShotTrail;
+  const isModalOpenRef = useRef<boolean>(false);
+  isModalOpenRef.current = isMatchSetupOpen || confirmDialog !== null;
 
-  const syncAutoLockedColor = useCallback((session: PracticeSession) => {
-    const snap = session.getSnapshot();
-    const highlighted = resolveHighlightedColor(snap.rules, aimRef.current);
+  const showTurnToast = useCallback((message: string) => {
+    setTurnToast(message);
+    if (turnToastTimerRef.current !== null) {
+      window.clearTimeout(turnToastTimerRef.current);
+    }
+    turnToastTimerRef.current = window.setTimeout(() => {
+      setTurnToast(null);
+      turnToastTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const readActiveTurnState = useCallback((): ActiveTurnState | null => {
+    if (appModeRef.current === "local-match") {
+      const ms = matchSessionRef.current;
+      if (!ms) {
+        return null;
+      }
+      const snap = ms.getSnapshot();
+      return {
+        kind: "local-match",
+        session: ms,
+        snapshot: snap,
+        phase: snap.phase,
+        table: snap.table,
+        balls: snap.balls,
+        ballOn: snap.match.ballOn,
+        nominatedColor: snap.match.nominatedColor,
+        nominationSource: snap.match.nominationSource,
+        isFreeBallActive: snap.match.isFreeBallActive,
+        freeBallBallId: snap.match.freeBallBallId,
+        isRuleEnforced: true,
+        isPracticeFreeTable: false,
+      };
+    }
+
+    const ps = sessionRef.current;
+    if (!ps) {
+      return null;
+    }
+    const snap = ps.getSnapshot();
+    return {
+      kind: "practice",
+      session: ps,
+      snapshot: snap,
+      phase: snap.phase,
+      table: snap.table,
+      balls: snap.balls,
+      ballOn: snap.rules.ballOn,
+      nominatedColor: snap.rules.nominatedColor,
+      nominationSource: snap.rules.nominationSource,
+      isFreeBallActive: snap.rules.mode === "rule-break" && snap.rules.isFreeBallActive,
+      freeBallBallId: snap.rules.mode === "rule-break" ? snap.rules.freeBallBallId : null,
+      isRuleEnforced: snap.rules.mode === "rule-break",
+      isPracticeFreeTable: snap.rules.mode === "free-table",
+    };
+  }, []);
+
+  const syncAutoLockedColorFromActive = useCallback(() => {
+    const active = readActiveTurnState();
+    if (!active || !active.isRuleEnforced) {
+      setAutoLockedColor((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const highlighted = resolveHighlightedColor(active, aimRef.current);
     const nextAuto = highlighted?.source === "auto" ? highlighted.color : null;
     setAutoLockedColor((prev) => (prev === nextAuto ? prev : nextAuto));
-  }, []);
+  }, [readActiveTurnState]);
 
   const updateAimAngle = useCallback(
     (nextAngleRad: number) => {
-      const session = sessionRef.current;
-      const preview = session ? session.computeAimPreview(nextAngleRad) : null;
+      const active = readActiveTurnState();
+      const preview = active ? active.session.computeAimPreview(nextAngleRad) : null;
       aimRef.current = {
         ...aimRef.current,
         angleRad: nextAngleRad,
         preview,
       };
       setAimAngleDegText(formatDegrees(nextAngleRad));
-      if (session) {
-        syncAutoLockedColor(session);
-      }
+      syncAutoLockedColorFromActive();
     },
-    [syncAutoLockedColor],
+    [readActiveTurnState, syncAutoLockedColorFromActive],
   );
 
   const nudgeAimAngle = useCallback(
     (deltaRad: number) => {
-      const session = sessionRef.current;
-      if (!session) {
+      const active = readActiveTurnState();
+      if (!active) {
         return;
       }
-      const snap = session.getSnapshot();
-      const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
-      const awaitingFreeBall = snap.rules.isFreeBallActive && snap.rules.freeBallBallId === null;
-      if (snap.phase !== "AIMING" || !cueActive || awaitingFreeBall) {
+      const cueActive = active.balls.some((b) => b.kind === "cue" && !b.potted);
+      const awaitingFreeBall = active.isFreeBallActive && active.freeBallBallId === null;
+      if (active.phase !== "AIMING" || !cueActive || awaitingFreeBall) {
         return;
       }
       hasFineTunedRef.current = true;
       updateAimAngle(aimRef.current.angleRad + deltaRad);
     },
-    [updateAimAngle],
+    [readActiveTurnState, updateAimAngle],
   );
 
   const unlockAim = useCallback(() => {
@@ -274,6 +390,46 @@ export function App() {
       guidelineLevel: level,
     };
   }, []);
+
+  const syncFreeBallOptions = useCallback(
+    (balls: readonly BallSnapshot[], ballOn: BallOn, isFreeBallActive: boolean) => {
+      if (isFreeBallActive) {
+        const eligibleSet = new Set(getEligibleFreeBallIds(balls, ballOn));
+        const nextOptions: FreeBallOption[] = balls
+          .filter((b) => eligibleSet.has(b.id))
+          .sort((a, b) => a.points - b.points)
+          .map((b) => ({
+            id: b.id,
+            kind: b.kind,
+            label: ballKindLabelZh(b.kind),
+          }));
+        setFreeBallOptions((prev) => {
+          if (
+            prev.length === nextOptions.length &&
+            prev.every((item, idx) => item.id === nextOptions[idx].id)
+          ) {
+            return prev;
+          }
+          return nextOptions;
+        });
+      } else {
+        setFreeBallOptions((prev) => (prev.length === 0 ? prev : []));
+      }
+    },
+    [],
+  );
+
+  const syncMatchUiFromSnapshot = useCallback(
+    (ms: MatchSession) => {
+      const snap = ms.getSnapshot();
+      setMatchPhase((prev) => (prev === snap.phase ? prev : snap.phase));
+      setMatchState((prev) => (prev === snap.match ? prev : snap.match));
+      setPottedTrayItems((prev) => (prev.length === 0 ? prev : []));
+      syncFreeBallOptions(snap.balls, snap.match.ballOn, snap.match.isFreeBallActive);
+      syncAutoLockedColorFromActive();
+    },
+    [syncAutoLockedColorFromActive, syncFreeBallOptions],
+  );
 
   const syncUiFromSnapshot = useCallback(
     (session: PracticeSession) => {
@@ -325,32 +481,23 @@ export function App() {
         setPottedTrayItems((prev) => (prev.length === 0 ? prev : []));
       }
 
-      if (snap.rules.isFreeBallActive) {
-        const eligibleSet = new Set(getEligibleFreeBallIds(snap.balls, snap.rules.ballOn));
-        const nextOptions: FreeBallOption[] = snap.balls
-          .filter((b) => eligibleSet.has(b.id))
-          .sort((a, b) => a.points - b.points)
-          .map((b) => ({
-            id: b.id,
-            kind: b.kind,
-            label: ballKindLabelZh(b.kind),
-          }));
-        setFreeBallOptions((prev) => {
-          if (
-            prev.length === nextOptions.length &&
-            prev.every((item, idx) => item.id === nextOptions[idx].id)
-          ) {
-            return prev;
-          }
-          return nextOptions;
-        });
-      } else {
-        setFreeBallOptions((prev) => (prev.length === 0 ? prev : []));
-      }
-      syncAutoLockedColor(session);
+      syncFreeBallOptions(
+        snap.balls,
+        snap.rules.ballOn,
+        snap.rules.mode === "rule-break" && snap.rules.isFreeBallActive,
+      );
+      syncAutoLockedColorFromActive();
     },
-    [syncAutoLockedColor],
+    [syncAutoLockedColorFromActive, syncFreeBallOptions],
   );
+
+  const syncActiveSessionUi = useCallback(() => {
+    if (appModeRef.current === "local-match" && matchSessionRef.current) {
+      syncMatchUiFromSnapshot(matchSessionRef.current);
+    } else if (sessionRef.current) {
+      syncUiFromSnapshot(sessionRef.current);
+    }
+  }, [syncMatchUiFromSnapshot, syncUiFromSnapshot]);
 
   const clearDragState = useCallback(() => {
     dragStateRef.current = null;
@@ -434,6 +581,9 @@ export function App() {
   );
 
   const handleUndo = useCallback(() => {
+    if (appModeRef.current === "local-match") {
+      return;
+    }
     const session = sessionRef.current;
     if (!session) {
       return;
@@ -472,20 +622,227 @@ export function App() {
 
   const handleNominateFreeBall = useCallback(
     (ballId: number) => {
-      const session = sessionRef.current;
-      if (!session) {
+      const active = readActiveTurnState();
+      if (!active) {
         return;
       }
-      if (session.nominateFreeBall(ballId)) {
+      if (active.session.nominateFreeBall(ballId)) {
         aimRef.current = {
           ...aimRef.current,
-          preview: session.computeAimPreview(aimRef.current.angleRad),
+          preview: active.session.computeAimPreview(aimRef.current.angleRad),
         };
-        syncUiFromSnapshot(session);
+        syncActiveSessionUi();
       }
     },
-    [syncUiFromSnapshot],
+    [readActiveTurnState, syncActiveSessionUi],
   );
+
+  const handleMatchFoulDecision = useCallback(
+    (action: MatchFoulDecisionAction) => {
+      const ms = matchSessionRef.current;
+      if (!ms) {
+        return;
+      }
+      soundEngineRef.current?.unlock();
+      if (!ms.resolveFoulDecision(action)) {
+        return;
+      }
+
+      hasFineTunedRef.current = false;
+      setIsAngleLocked(false);
+      if (action === "miss") {
+        cushionImpactsRef.current = [];
+      }
+
+      const nextSnap = ms.getSnapshot();
+      prevPhaseRef.current = nextSnap.phase;
+      prevMatchSeatRef.current = nextSnap.match.activeSeat;
+      const actorName = nextSnap.match.players[nextSnap.match.activeSeat].name;
+
+      if (nextSnap.phase === "PLACING_CUE_BALL") {
+        const defPreview = buildDefaultPlacementPreview(ms);
+        placementPreviewRef.current = defPreview;
+        setIsPlacementValid(defPreview.isValid);
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview: null,
+        };
+        showTurnToast(`轮到 ${actorName} 在开球区摆球`);
+      } else {
+        placementPreviewRef.current = null;
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview:
+            nextSnap.phase === "AIMING" &&
+            !(nextSnap.match.isFreeBallActive && nextSnap.match.freeBallBallId === null)
+              ? ms.computeAimPreview(aimRef.current.angleRad)
+              : null,
+        };
+        showTurnToast(
+          action === "free-ball"
+            ? `${actorName} 启用自由球 · 请先指球`
+            : action === "miss"
+              ? `复位重打 · 请 ${actorName} 重新击球`
+              : action === "play-again"
+                ? `重打当前局面 · 轮到 ${actorName} 击球`
+                : `换手 · 轮到 ${actorName} 击球`,
+        );
+      }
+
+      syncMatchUiFromSnapshot(ms);
+    },
+    [showTurnToast, syncMatchUiFromSnapshot],
+  );
+
+  const applyMatchFrameStart = useCallback(
+    (ms: MatchSession, announceText: string) => {
+      clearDragState();
+      setIsAngleLocked(false);
+      tipOffsetRef.current = { x: 0, y: 0 };
+      setTipOffset({ x: 0, y: 0 });
+      setPowerRatio(DEFAULT_POWER_RATIO);
+      hasFineTunedRef.current = false;
+      cushionImpactsRef.current = [];
+
+      const snap = ms.getSnapshot();
+      prevPhaseRef.current = snap.phase;
+      prevMatchSeatRef.current = snap.match.activeSeat;
+      if (snap.phase === "PLACING_CUE_BALL") {
+        const defPreview = buildDefaultPlacementPreview(ms);
+        placementPreviewRef.current = defPreview;
+        setIsPlacementValid(defPreview.isValid);
+        aimRef.current = {
+          ...aimRef.current,
+          power: DEFAULT_POWER_RATIO,
+          isLocked: false,
+          preview: null,
+        };
+      } else {
+        placementPreviewRef.current = null;
+        aimRef.current = {
+          ...aimRef.current,
+          power: DEFAULT_POWER_RATIO,
+          isLocked: false,
+          preview: ms.computeAimPreview(0),
+        };
+      }
+      syncMatchUiFromSnapshot(ms);
+      showTurnToast(announceText);
+    },
+    [clearDragState, showTurnToast, syncMatchUiFromSnapshot],
+  );
+
+  const handleStartLocalMatch = useCallback(
+    (config: LocalMatchConfig) => {
+      setMatchConfig(config);
+      setIsMatchSetupOpen(false);
+      setConfirmDialog(null);
+      handleGuidelineChange(config.guidelineLevel);
+
+      const seed = (Date.now() ^ INITIAL_RACK_SEED) >>> 0;
+      const ms = createMatchSession({
+        seed,
+        playerNames: config.playerNames,
+        bestOf: config.bestOf,
+        openingChoice: config.openingChoice,
+      });
+      matchSessionRef.current = ms;
+      appModeRef.current = "local-match";
+      setAppMode("local-match");
+
+      const snap = ms.getSnapshot();
+      const openerName = snap.match.players[snap.match.breakerSeat].name;
+      applyMatchFrameStart(ms, `第 1 局开始 · ${openerName} 获得开球权`);
+    },
+    [applyMatchFrameStart, handleGuidelineChange],
+  );
+
+  const handleStartNextMatchFrame = useCallback(() => {
+    const ms = matchSessionRef.current;
+    if (!ms || !ms.startNextFrame()) {
+      return;
+    }
+    const snap = ms.getSnapshot();
+    const openerName = snap.match.players[snap.match.breakerSeat].name;
+    applyMatchFrameStart(ms, `第 ${snap.match.frameNumber} 局 · 轮换 ${openerName} 开球`);
+  }, [applyMatchFrameStart]);
+
+  const handleRematchLocalMatch = useCallback(() => {
+    const ms = matchSessionRef.current;
+    if (!ms) {
+      return;
+    }
+    const nextSeed = (Date.now() ^ (INITIAL_RACK_SEED + 7919)) >>> 0;
+    ms.rematch(nextSeed);
+    const snap = ms.getSnapshot();
+    const openerName = snap.match.players[snap.match.breakerSeat].name;
+    applyMatchFrameStart(ms, `新对局开始 · ${openerName} 获得开球权`);
+  }, [applyMatchFrameStart]);
+
+  const handleConfirmConcede = useCallback(() => {
+    setConfirmDialog(null);
+    const ms = matchSessionRef.current;
+    if (!ms || !ms.concedeFrame()) {
+      return;
+    }
+    clearDragState();
+    setIsAngleLocked(false);
+    aimRef.current = {
+      ...aimRef.current,
+      isLocked: false,
+      preview: null,
+    };
+    prevPhaseRef.current = ms.getSnapshot().phase;
+    syncMatchUiFromSnapshot(ms);
+  }, [clearDragState, syncMatchUiFromSnapshot]);
+
+  const exitLocalMatchToPractice = useCallback(() => {
+    setConfirmDialog(null);
+    setTurnToast(null);
+    clearDragState();
+    setIsAngleLocked(false);
+    appModeRef.current = "practice";
+    setAppMode("practice");
+    matchSessionRef.current = null;
+    prevMatchSeatRef.current = null;
+    setMatchState(null);
+
+    const ps = sessionRef.current;
+    if (ps) {
+      const snap = ps.getSnapshot();
+      prevPhaseRef.current = snap.phase;
+      if (snap.phase === "PLACING_CUE_BALL") {
+        const defPreview = buildDefaultPlacementPreview(ps);
+        placementPreviewRef.current = defPreview;
+        setIsPlacementValid(defPreview.isValid);
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview: null,
+        };
+      } else {
+        placementPreviewRef.current = null;
+        aimRef.current = {
+          ...aimRef.current,
+          isLocked: false,
+          preview:
+            snap.phase === "AIMING" ? ps.computeAimPreview(aimRef.current.angleRad) : null,
+        };
+      }
+      syncUiFromSnapshot(ps);
+    }
+  }, [clearDragState, syncUiFromSnapshot]);
+
+  const handleRequestExitToPractice = useCallback(() => {
+    const ms = matchSessionRef.current;
+    if (!ms || ms.getSnapshot().phase === "MATCH_OVER") {
+      exitLocalMatchToPractice();
+      return;
+    }
+    setConfirmDialog("exit-match");
+  }, [exitLocalMatchToPractice]);
 
   const handleFoulDecision = useCallback(
     (action: FoulDecisionAction) => {
@@ -535,18 +892,18 @@ export function App() {
 
   const confirmCueBallAt = useCallback(
     (x: number, y: number) => {
-      const session = sessionRef.current;
-      if (!session) {
+      const active = readActiveTurnState();
+      if (!active) {
         return;
       }
-      if (session.placeCueBall(x, y)) {
+      if (active.session.placeCueBall(x, y)) {
         placementPreviewRef.current = null;
         hasFineTunedRef.current = false;
         updateAimAngle(0);
-        syncUiFromSnapshot(session);
+        syncActiveSessionUi();
       }
     },
-    [syncUiFromSnapshot, updateAimAngle],
+    [readActiveTurnState, syncActiveSessionUi, updateAimAngle],
   );
 
   const confirmCurrentCuePlacement = useCallback(() => {
@@ -590,6 +947,9 @@ export function App() {
     return () => {
       window.removeEventListener("pointerdown", unlockOnGesture);
       window.removeEventListener("keydown", unlockOnGesture);
+      if (turnToastTimerRef.current !== null) {
+        window.clearTimeout(turnToastTimerRef.current);
+      }
       soundEngineRef.current?.dispose();
     };
   }, []);
@@ -610,6 +970,11 @@ export function App() {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (isModalOpenRef.current) {
+          setIsMatchSetupOpen(false);
+          setConfirmDialog(null);
+          return;
+        }
         if (dragStateRef.current) {
           clearDragState();
           return;
@@ -620,20 +985,24 @@ export function App() {
         }
       }
 
-      if (isTextEditableTarget(event.target)) {
+      if (isModalOpenRef.current || isTextEditableTarget(event.target)) {
         return;
       }
 
       const lower = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && lower === "z") {
-        event.preventDefault();
-        handleUndo();
+        if (appModeRef.current === "practice") {
+          event.preventDefault();
+          handleUndo();
+        }
         return;
       }
 
       if (!event.ctrlKey && !event.metaKey && !event.altKey && lower === "u" && !event.repeat) {
-        event.preventDefault();
-        handleUndo();
+        if (appModeRef.current === "practice") {
+          event.preventDefault();
+          handleUndo();
+        }
         return;
       }
 
@@ -643,10 +1012,9 @@ export function App() {
         return;
       }
 
-      const session = sessionRef.current;
-      if (session) {
-        const snap = session.getSnapshot();
-        if (event.key === "Enter" && snap.phase === "PLACING_CUE_BALL") {
+      const active = readActiveTurnState();
+      if (active) {
+        if (event.key === "Enter" && active.phase === "PLACING_CUE_BALL") {
           event.preventDefault();
           soundEngineRef.current?.unlock();
           confirmCurrentCuePlacement();
@@ -655,10 +1023,10 @@ export function App() {
 
         // Manual nomination via keys 2~7 (yellow..black) for Free Ball or any-color turn
         const mappedColor = NOMINATION_KEY_MAP[event.key];
-        if (mappedColor && snap.phase === "AIMING") {
-          if (snap.rules.isFreeBallActive) {
-            const candidate = snap.balls.find(
-              (b) => !b.potted && b.kind === mappedColor && !isBallLegalOn(b, snap.rules.ballOn),
+        if (mappedColor && active.phase === "AIMING" && active.isRuleEnforced) {
+          if (active.isFreeBallActive) {
+            const candidate = active.balls.find(
+              (b) => !b.potted && b.kind === mappedColor && !isBallLegalOn(b, active.ballOn),
             );
             if (candidate) {
               event.preventDefault();
@@ -666,10 +1034,10 @@ export function App() {
             }
             return;
           }
-          if (snap.rules.ballOn.kind === "any-color") {
+          if (active.ballOn.kind === "any-color") {
             event.preventDefault();
-            if (session.nominateColor(mappedColor)) {
-              syncUiFromSnapshot(session);
+            if (active.session.nominateColor(mappedColor)) {
+              syncActiveSessionUi();
             }
             return;
           }
@@ -748,7 +1116,8 @@ export function App() {
     handleNominateFreeBall,
     handleUndo,
     nudgeAimAngle,
-    syncUiFromSnapshot,
+    readActiveTurnState,
+    syncActiveSessionUi,
     unlockAim,
   ]);
 
@@ -785,14 +1154,17 @@ export function App() {
       const dt = Math.min(MAX_FRAME_DT_SECONDS, Math.max(0, (now - lastTimestamp) / 1000));
       lastTimestamp = now;
 
-      const session = sessionRef.current;
       const canvas = canvasRef.current;
       const vp = viewportRef.current;
       const staticTable = staticTableRef.current;
+      const isMatch = appModeRef.current === "local-match" && matchSessionRef.current !== null;
+      const activeSession: ActiveSession | null = isMatch
+        ? matchSessionRef.current
+        : sessionRef.current;
 
-      if (session && canvas && vp && staticTable) {
+      if (activeSession && canvas && vp && staticTable) {
         const activeScale = fastForwardHeldRef.current ? FAST_FORWARD_SCALE : 1;
-        const snapshot = session.step(dt, activeScale);
+        const snapshot = activeSession.step(dt, activeScale);
 
         // Synchronously refresh aim preview or D-Zone placement preview on exact transition frame,
         // and auto-center cue tip offset & shot power for the next shot once balls settle
@@ -810,10 +1182,10 @@ export function App() {
           hasFineTunedRef.current = false;
           aimRef.current = {
             ...aimRef.current,
-            preview: session.computeAimPreview(aimRef.current.angleRad),
+            preview: activeSession.computeAimPreview(aimRef.current.angleRad),
           };
         } else if (prevPhaseRef.current !== "PLACING_CUE_BALL" && snapshot.phase === "PLACING_CUE_BALL") {
-          const defPreview = buildDefaultPlacementPreview(session);
+          const defPreview = buildDefaultPlacementPreview(activeSession);
           placementPreviewRef.current = defPreview;
           setIsPlacementValid(defPreview.isValid);
           aimRef.current = {
@@ -830,19 +1202,52 @@ export function App() {
           };
           setIsAngleLocked(false);
         }
-        prevPhaseRef.current = snapshot.phase;
 
-        syncUiFromSnapshot(session);
+        if ("match" in snapshot) {
+          const curSeat = snapshot.match.activeSeat;
+          if (
+            prevPhaseRef.current === "SIMULATING" &&
+            (snapshot.phase === "AIMING" || snapshot.phase === "PLACING_CUE_BALL")
+          ) {
+            const activeName = snapshot.match.players[curSeat].name;
+            if (snapshot.match.isRespottedBlack && snapshot.phase === "PLACING_CUE_BALL") {
+              showTurnToast(`平分争黑！掷币由 ${activeName} 先手在开球区摆球`);
+            } else if (prevMatchSeatRef.current !== null && prevMatchSeatRef.current !== curSeat) {
+              showTurnToast(`换手 · 轮到 ${activeName} 击球`);
+            }
+          }
+          prevMatchSeatRef.current = curSeat;
+          syncMatchUiFromSnapshot(activeSession as MatchSession);
+        } else {
+          syncUiFromSnapshot(activeSession as PracticeSession);
+        }
+        prevPhaseRef.current = snapshot.phase;
 
         // Trigger real sampled Web Audio impulse sounds for cue strikes, ball clacks, cushions, and pots
         if (snapshot.recentEvents.length > 0) {
           soundEngineRef.current?.playEvents(snapshot.recentEvents);
         }
 
+        const isRuleEnforced = "match" in snapshot || snapshot.rules.mode === "rule-break";
+        const curBallOn = "match" in snapshot ? snapshot.match.ballOn : snapshot.rules.ballOn;
+        const curNominatedColor =
+          "match" in snapshot ? snapshot.match.nominatedColor : snapshot.rules.nominatedColor;
+        const curNominationSource =
+          "match" in snapshot ? snapshot.match.nominationSource : snapshot.rules.nominationSource;
+        const curFreeBallActive =
+          "match" in snapshot
+            ? snapshot.match.isFreeBallActive
+            : snapshot.rules.mode === "rule-break" && snapshot.rules.isFreeBallActive;
+        const curFreeBallId =
+          "match" in snapshot
+            ? snapshot.match.freeBallBallId
+            : snapshot.rules.mode === "rule-break"
+              ? snapshot.rules.freeBallBallId
+              : null;
+
         // Smooth camera zoom loupe focused on target impact zone while Z is held during AIMING
         const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
-        const awaitingFreeBall =
-          snapshot.rules.isFreeBallActive && snapshot.rules.freeBallBallId === null;
+        const awaitingFreeBall = curFreeBallActive && curFreeBallId === null;
         const wantZoom =
           loupeHeldRef.current && snapshot.phase === "AIMING" && !awaitingFreeBall && Boolean(cueBall);
         const targetZoom = wantZoom ? LOUPE_TARGET_ZOOM : 1;
@@ -878,6 +1283,7 @@ export function App() {
 
         const activeDrag = dragStateRef.current;
         const dragPlacement: FreeTableDragVisual | null =
+          !("match" in snapshot) &&
           snapshot.phase === "AIMING" &&
           snapshot.rules.mode === "free-table" &&
           activeDrag &&
@@ -893,19 +1299,22 @@ export function App() {
           placementPreview:
             snapshot.phase === "PLACING_CUE_BALL" ? placementPreviewRef.current : null,
           highlightedColor:
-            snapshot.phase === "AIMING" &&
-            snapshot.rules.mode === "rule-break" &&
-            !snapshot.rules.isFreeBallActive
-              ? resolveHighlightedColor(snapshot.rules, aimRef.current)
+            snapshot.phase === "AIMING" && isRuleEnforced && !curFreeBallActive
+              ? resolveHighlightedColor(
+                  {
+                    ballOn: curBallOn,
+                    nominatedColor: curNominatedColor,
+                    nominationSource: curNominationSource,
+                  },
+                  aimRef.current,
+                )
               : null,
           freeBall:
-            snapshot.phase === "AIMING" &&
-            snapshot.rules.mode === "rule-break" &&
-            snapshot.rules.isFreeBallActive
+            snapshot.phase === "AIMING" && isRuleEnforced && curFreeBallActive
               ? {
-                  eligibleIds: getEligibleFreeBallIds(snapshot.balls, snapshot.rules.ballOn),
-                  nominatedId: snapshot.rules.freeBallBallId,
-                  ballOnPoints: ballOnBasePoints(snapshot.rules.ballOn),
+                  eligibleIds: getEligibleFreeBallIds(snapshot.balls, curBallOn),
+                  nominatedId: curFreeBallId,
+                  ballOnPoints: ballOnBasePoints(curBallOn),
                 }
               : null,
           dragPlacement,
@@ -939,7 +1348,7 @@ export function App() {
       observer.disconnect();
       window.removeEventListener("resize", rebuildCanvasSize);
     };
-  }, [rebuildCanvasSize, syncUiFromSnapshot]);
+  }, [rebuildCanvasSize, showTurnToast, syncMatchUiFromSnapshot, syncUiFromSnapshot]);
 
   const getPointerCoords = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -956,7 +1365,7 @@ export function App() {
   const computeAimAngleFromPointer = (
     pointer: { readonly x: number; readonly y: number },
     vp: TableViewport,
-    session: PracticeSession,
+    session: ActiveSession,
   ): number | null => {
     const cueBall = session.getSnapshot().balls.find((b) => b.kind === "cue" && !b.potted);
     if (!cueBall) {
@@ -969,16 +1378,22 @@ export function App() {
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const session = sessionRef.current;
+    const active = readActiveTurnState();
     const vp = viewportRef.current;
     const pointer = getPointerCoords(event);
-    if (!session || !vp || !pointer) {
+    if (!active || !vp || !pointer) {
       return;
     }
 
-    const snap = session.getSnapshot();
     const drag = dragStateRef.current;
-    if (drag && !drag.fromTray && snap.phase === "AIMING" && snap.rules.mode === "free-table") {
+    if (
+      drag &&
+      !drag.fromTray &&
+      active.kind === "practice" &&
+      active.phase === "AIMING" &&
+      active.isPracticeFreeTable
+    ) {
+      const practiceSession = active.session as PracticeSession;
       if (!drag.isActive) {
         const movedPx = Math.hypot(pointer.x - drag.startX, pointer.y - drag.startY);
         if (movedPx >= DRAG_ACTIVATION_THRESHOLD_PX) {
@@ -988,24 +1403,24 @@ export function App() {
       }
       if (drag.isActive) {
         const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-        const preview = session.previewBallPlacement(drag.ballId, worldPos.x, worldPos.y);
+        const preview = practiceSession.previewBallPlacement(drag.ballId, worldPos.x, worldPos.y);
         drag.preview = preview;
         setIsDragValid((prev) => (prev === preview.isValid ? prev : preview.isValid));
       }
       return;
     }
 
-    if (snap.phase === "PLACING_CUE_BALL") {
+    if (active.phase === "PLACING_CUE_BALL") {
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-      const preview = session.previewCueBallPlacement(worldPos.x, worldPos.y);
+      const preview = active.session.previewCueBallPlacement(worldPos.x, worldPos.y);
       placementPreviewRef.current = preview;
       setIsPlacementValid((prev) => (prev === preview.isValid ? prev : preview.isValid));
       return;
     }
 
-    const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
-    const awaitingFreeBall = snap.rules.isFreeBallActive && snap.rules.freeBallBallId === null;
-    if (snap.phase !== "AIMING" || !cueActive || awaitingFreeBall) {
+    const cueActive = active.balls.some((b) => b.kind === "cue" && !b.potted);
+    const awaitingFreeBall = active.isFreeBallActive && active.freeBallBallId === null;
+    if (active.phase !== "AIMING" || !cueActive || awaitingFreeBall) {
       lastShiftPointerRef.current = null;
       return;
     }
@@ -1034,7 +1449,7 @@ export function App() {
       return;
     }
 
-    const angle = computeAimAngleFromPointer(pointer, vp, session);
+    const angle = computeAimAngleFromPointer(pointer, vp, active.session);
     if (angle !== null) {
       hasFineTunedRef.current = false;
       updateAimAngle(angle);
@@ -1042,21 +1457,20 @@ export function App() {
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const session = sessionRef.current;
+    const active = readActiveTurnState();
     const vp = viewportRef.current;
     const pointer = getPointerCoords(event);
-    if (!session || !vp || !pointer) {
+    if (!active || !vp || !pointer) {
       return;
     }
-    const snap = session.getSnapshot();
 
-    if (snap.phase === "PLACING_CUE_BALL") {
+    if (active.phase === "PLACING_CUE_BALL") {
       if (event.button !== 0) {
         return;
       }
       soundEngineRef.current?.unlock();
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-      const preview = session.previewCueBallPlacement(worldPos.x, worldPos.y);
+      const preview = active.session.previewCueBallPlacement(worldPos.x, worldPos.y);
       placementPreviewRef.current = preview;
       setIsPlacementValid(preview.isValid);
       if (preview.isValid) {
@@ -1065,21 +1479,23 @@ export function App() {
       return;
     }
 
-    // Free Table mode: allow dragging any on-table ball even when the cue ball is currently potted
+    // Free Table mode (practice only): allow dragging any on-table ball even when the cue ball is currently potted
     if (
-      snap.phase === "AIMING" &&
-      snap.rules.mode === "free-table" &&
+      active.kind === "practice" &&
+      active.phase === "AIMING" &&
+      active.isPracticeFreeTable &&
       event.button === 0 &&
       !aimRef.current.isLocked
     ) {
+      const practiceSession = active.session as PracticeSession;
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-      const pickRadius = snap.table.ballRadius * 1.45;
-      const hitBall = snap.balls.find(
+      const pickRadius = active.table.ballRadius * 1.45;
+      const hitBall = active.balls.find(
         (b) => !b.potted && Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
       );
       if (hitBall) {
         soundEngineRef.current?.unlock();
-        const preview = session.previewBallPlacement(hitBall.id, hitBall.x, hitBall.y);
+        const preview = practiceSession.previewBallPlacement(hitBall.id, hitBall.x, hitBall.y);
         dragStateRef.current = {
           ballId: hitBall.id,
           ballKind: hitBall.kind,
@@ -1095,8 +1511,8 @@ export function App() {
       }
     }
 
-    const cueActive = snap.balls.some((b) => b.kind === "cue" && !b.potted);
-    if (snap.phase !== "AIMING" || !cueActive) {
+    const cueActive = active.balls.some((b) => b.kind === "cue" && !b.potted);
+    if (active.phase !== "AIMING" || !cueActive) {
       return;
     }
 
@@ -1115,23 +1531,23 @@ export function App() {
 
     // Free Ball turn: player MUST click an eligible non-target ball to nominate before aiming/striking,
     // and can click another eligible non-target ball before striking to switch nomination.
-    if (snap.rules.isFreeBallActive) {
+    if (active.isFreeBallActive) {
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-      const pickRadius = snap.table.ballRadius * 1.55;
-      const clickedFreeBall = snap.balls.find(
+      const pickRadius = active.table.ballRadius * 1.55;
+      const clickedFreeBall = active.balls.find(
         (b) =>
           !b.potted &&
           b.kind !== "cue" &&
-          !isBallLegalOn(b, snap.rules.ballOn) &&
+          !isBallLegalOn(b, active.ballOn) &&
           Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
       );
-      if (snap.rules.freeBallBallId === null) {
+      if (active.freeBallBallId === null) {
         if (clickedFreeBall) {
           handleNominateFreeBall(clickedFreeBall.id);
         }
         return;
       }
-      if (clickedFreeBall && clickedFreeBall.id !== snap.rules.freeBallBallId) {
+      if (clickedFreeBall && clickedFreeBall.id !== active.freeBallBallId) {
         handleNominateFreeBall(clickedFreeBall.id);
         return;
       }
@@ -1139,21 +1555,21 @@ export function App() {
 
     // On an any-color turn (both before and after locking direction), clicking another colour ball
     // explicitly nominates it without deadlocking aim-lock or firing an unintended shot.
-    if (!snap.rules.isFreeBallActive && snap.rules.ballOn.kind === "any-color") {
+    if (active.isRuleEnforced && !active.isFreeBallActive && active.ballOn.kind === "any-color") {
       const worldPos = screenToWorldWithCamera(pointer.x, pointer.y, vp, cameraRef.current);
-      const pickRadius = snap.table.ballRadius * 1.45;
-      const clickedColorBall = snap.balls.find(
+      const pickRadius = active.table.ballRadius * 1.45;
+      const clickedColorBall = active.balls.find(
         (b) =>
           !b.potted &&
           isColorBall(b.kind) &&
           Math.hypot(worldPos.x - b.x, worldPos.y - b.y) <= pickRadius,
       );
       if (clickedColorBall && isColorBall(clickedColorBall.kind)) {
-        const currentHighlight = resolveHighlightedColor(snap.rules, aimRef.current);
+        const currentHighlight = resolveHighlightedColor(active, aimRef.current);
         const currentTargetColor = currentHighlight?.color ?? null;
         if (clickedColorBall.kind !== currentTargetColor) {
-          if (session.nominateColor(clickedColorBall.kind)) {
-            syncUiFromSnapshot(session);
+          if (active.session.nominateColor(clickedColorBall.kind)) {
+            syncActiveSessionUi();
           }
           return;
         }
@@ -1166,7 +1582,7 @@ export function App() {
         event.shiftKey || hasFineTunedRef.current || loupeHeldRef.current;
       const lockedAngle = preserveCurrent
         ? aimRef.current.angleRad
-        : (computeAimAngleFromPointer(pointer, vp, session) ?? aimRef.current.angleRad);
+        : (computeAimAngleFromPointer(pointer, vp, active.session) ?? aimRef.current.angleRad);
       updateAimAngle(lockedAngle);
       aimRef.current = {
         ...aimRef.current,
@@ -1189,12 +1605,12 @@ export function App() {
     };
     setIsAngleLocked(false);
 
-    session.strike({
+    active.session.strike({
       angleRad: finalAngle,
       power: finalPower,
       tipOffset: tipOffsetRef.current,
     });
-    syncUiFromSnapshot(session);
+    syncActiveSessionUi();
   };
 
   const commitFreeTableDropAt = useCallback(
@@ -1427,61 +1843,85 @@ export function App() {
   const activeGuidelineLabel =
     GUIDELINE_OPTIONS.find((opt) => opt.value === guidelineLevel)?.label ?? "练习";
 
+  const isLocalMatch = appMode === "local-match" && matchState !== null;
+  const activePhase: SessionPhase | MatchPhase = isLocalMatch ? matchPhase : phase;
+  const activeBallOn = isLocalMatch ? matchState.ballOn : rules.ballOn;
+  const activeNominatedColor = isLocalMatch ? matchState.nominatedColor : rules.nominatedColor;
+  const activeNominationSource = isLocalMatch ? matchState.nominationSource : rules.nominationSource;
+  const activeIsRespottedBlack = isLocalMatch ? matchState.isRespottedBlack : rules.isRespottedBlack;
+  const activeRedsRemaining = isLocalMatch ? matchState.redsRemaining : rules.redsRemaining;
+  const activeIsFreeBall = isLocalMatch
+    ? matchState.isFreeBallActive
+    : rules.mode === "rule-break" && rules.isFreeBallActive;
+  const activeFreeBallId = isLocalMatch
+    ? matchState.freeBallBallId
+    : rules.mode === "rule-break"
+      ? rules.freeBallBallId
+      : null;
+
   const activeColorDisplay: ColorBallKind | null =
-    rules.ballOn.kind === "color"
-      ? rules.ballOn.color
-      : rules.ballOn.kind === "any-color"
-        ? rules.nominationSource === "manual"
-          ? rules.nominatedColor
+    activeBallOn.kind === "color"
+      ? activeBallOn.color
+      : activeBallOn.kind === "any-color"
+        ? activeNominationSource === "manual"
+          ? activeNominatedColor
           : autoLockedColor
         : null;
 
   const awaitingFreeBallNomination =
-    rules.mode === "rule-break" &&
-    phase === "AIMING" &&
-    rules.isFreeBallActive &&
-    rules.freeBallBallId === null;
+    activePhase === "AIMING" && activeIsFreeBall && activeFreeBallId === null;
   const nominatedFreeBallOption =
-    rules.isFreeBallActive && rules.freeBallBallId !== null
-      ? (freeBallOptions.find((opt) => opt.id === rules.freeBallBallId) ?? null)
+    activeIsFreeBall && activeFreeBallId !== null
+      ? (freeBallOptions.find((opt) => opt.id === activeFreeBallId) ?? null)
       : null;
-  const currentBallOnPoints = ballOnBasePoints(rules.ballOn);
+  const currentBallOnPoints = ballOnBasePoints(activeBallOn);
 
   const ballOnLabel =
-    phase === "FRAME_OVER"
-      ? "单局已清台"
-      : rules.isFreeBallActive
+    activePhase === "FRAME_OVER" || activePhase === "MATCH_OVER"
+      ? isLocalMatch
+        ? "本局已结束"
+        : "单局已清台"
+      : activeIsFreeBall
         ? nominatedFreeBallOption
           ? `自由球：${nominatedFreeBallOption.label}（按 ${currentBallOnPoints} 分）`
           : "自由球：请先指球"
-        : rules.isRespottedBlack
+        : activeIsRespottedBlack
           ? "平分争黑 · 黑球 (7)"
-          : rules.ballOn.kind === "red"
-            ? `目标：红球（剩 ${rules.redsRemaining}）`
-            : rules.ballOn.kind === "any-color"
+          : activeBallOn.kind === "red"
+            ? `目标：红球（剩 ${activeRedsRemaining}）`
+            : activeBallOn.kind === "any-color"
               ? activeColorDisplay
                 ? `目标：${COLOR_LABELS_ZH[activeColorDisplay]} (${COLOR_POINTS[activeColorDisplay]})`
                 : "目标：任意彩球"
-              : `清彩：${COLOR_LABELS_ZH[rules.ballOn.color]} (${COLOR_POINTS[rules.ballOn.color]})`;
+              : `清彩：${COLOR_LABELS_ZH[activeBallOn.color]} (${COLOR_POINTS[activeBallOn.color]})`;
 
   const ballOnDotClass =
-    rules.isFreeBallActive
+    activeIsFreeBall
       ? nominatedFreeBallOption
         ? nominatedFreeBallOption.kind
         : "any-color"
-      : rules.ballOn.kind === "red"
+      : activeBallOn.kind === "red"
         ? "red"
         : activeColorDisplay
           ? activeColorDisplay
           : "any-color";
 
-  const controlsDisabled = phase !== "AIMING" || awaitingFreeBallNomination;
+  const matchActivePlayerName = isLocalMatch
+    ? matchState.players[matchState.activeSeat].name
+    : "";
+  const matchConcedeActorSeat: PlayerSeat = isLocalMatch
+    ? matchPhase === "FOUL_DECISION" && matchState.pendingFoulDecision
+      ? matchState.pendingFoulDecision.decisionSeat
+      : matchState.activeSeat
+    : 0;
+
+  const controlsDisabled = activePhase !== "AIMING" || awaitingFreeBallNomination;
   const canvasCursorClass =
     isDraggingBall
       ? isDragValid
         ? "is-placing"
         : "is-placing-invalid"
-      : phase === "PLACING_CUE_BALL"
+      : activePhase === "PLACING_CUE_BALL"
         ? isPlacementValid
           ? "is-placing"
           : "is-placing-invalid"
@@ -1492,6 +1932,34 @@ export function App() {
             : "";
 
   const stageNotice = (() => {
+    if (isLocalMatch) {
+      if (matchPhase === "FRAME_OVER" || matchPhase === "MATCH_OVER" || matchPhase === "FOUL_DECISION") {
+        return null;
+      }
+      if (matchPhase === "AIMING" && matchState.isFreeBallActive) {
+        return null;
+      }
+      if (matchPhase === "PLACING_CUE_BALL" && !isPlacementValid) {
+        return {
+          kind: "foul" as const,
+          text: `${matchActivePlayerName}：位置与台面球重叠（< 2R + 0.5 mm），请移至开球区空白处`,
+        };
+      }
+      if (matchPhase === "PLACING_CUE_BALL" && matchState.isRespottedBlack) {
+        return {
+          kind: "respotted" as const,
+          text: `平分争黑！掷币由 ${matchActivePlayerName} 先手在开球区（D-Zone）放置母球`,
+        };
+      }
+      if (matchPhase === "PLACING_CUE_BALL") {
+        return {
+          kind: "info" as const,
+          text: `请 ${matchActivePlayerName} 在开球区（D-Zone）放置母球 · 单击或按 Enter 确认`,
+        };
+      }
+      return null;
+    }
+
     if (isDraggingBall && !isDragValid) {
       return {
         kind: "foul" as const,
@@ -1552,8 +2020,23 @@ export function App() {
     return null;
   })();
 
-  const bottomHint =
-    isDraggingBall
+  const bottomHint = isLocalMatch
+    ? matchPhase === "FRAME_OVER" || matchPhase === "MATCH_OVER"
+      ? "本局已结算 · 请在桌面战报弹窗中继续下一局、再来一场或返回单人练球"
+      : matchPhase === "FOUL_DECISION" && matchState.pendingFoulDecision
+        ? `请 ${matchState.players[matchState.pendingFoulDecision.decisionSeat].name} 在桌面面板选择接手打、让对方重打、Miss 或自由球`
+        : matchPhase === "PLACING_CUE_BALL"
+          ? `请 ${matchActivePlayerName} 在开球区（D-Zone）摆球 · 单击或按 Enter 确认落球`
+          : matchPhase === "SIMULATING"
+            ? "按住 Space 键可 3× 无损快进收尾滚动"
+            : awaitingFreeBallNomination
+              ? `请 ${matchActivePlayerName} 先指定自由球：点击台面发光非目标球、顶部按钮或按 2~7`
+              : isAngleLocked
+                ? `${matchActivePlayerName} 方向已锁定：滚轮 / ←→ / Shift 微调 0.02°，按住 Z 放大，调好力度左键出杆（右键 / Esc 解锁）`
+                : matchState.ballOn.kind === "any-color"
+                  ? `${matchActivePlayerName} 彩球回合：瞄准自动锁定彩球，点击台面彩球或按 2~7 手动指球 · 左键锁定方向`
+                  : `轮到 ${matchActivePlayerName} 击球 · 滚轮 / ←→ / Shift 0.02° 微调 · Z 放大 · T 开关残影 · 左键锁定方向`
+    : isDraggingBall
       ? "自由摆球拖拽中：松开鼠标放置球体（拖出库边自动钳制，重叠位置禁止落球）"
       : phase === "FRAME_OVER"
         ? "本局已结束 · 点击「再来一局」或右上角「重新摆球」开启新的一局"
@@ -1577,104 +2060,133 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <header className="top-bar">
-        <div className="brand">
-          <span className="brand-dot" />
-          <h1>2D 硬核斯诺克</h1>
-          <button
-            type="button"
-            className={`badge mode-badge-btn ${rules.mode === "free-table" ? "is-free-table" : ""}`}
-            onClick={(event) => {
-              event.currentTarget.blur();
-              handleModeChange(rules.mode === "rule-break" ? "free-table" : "rule-break");
-            }}
-            title="点击快速切换「规则清台练习」与「自由摆球模式」"
-          >
-            {rules.mode === "rule-break" ? "规则清台练习" : "自由摆球模式"}
-          </button>
-        </div>
-
-        <div className="status-group">
-          {rules.mode === "rule-break" ? (
-            <>
-              <span
-                className={`ball-on-pill ${rules.isRespottedBlack ? "is-respotted" : ""} ${rules.isFreeBallActive ? "is-free-ball" : ""}`}
-              >
-                <span className={`ball-dot ${ballOnDotClass}`} />
-                {ballOnLabel}
-              </span>
-
-              <span className="metric-chip">
-                单杆 <strong>{rules.currentBreak}</strong>
-              </span>
-              <span className="metric-chip">
-                最高 <strong>{rules.highestBreak}</strong>
-              </span>
-              <span className="metric-chip">
-                剩余 <strong>{rules.remainingPoints}</strong>
-              </span>
-              <span className="metric-chip" title="本局得分 : 犯规罚分（平分进入争黑）">
-                局分 <strong>{rules.frameScore}:{rules.opponentScore}</strong>
-              </span>
-            </>
-          ) : (
-            <span className="ball-on-pill is-free-table-pill">
-              自由摆球 · {RACK_PRESET_LABELS_ZH[activePreset]}（可拖拽任意球）
-            </span>
-          )}
-
-          <button
-            type="button"
-            className="undo-btn"
-            disabled={undoDepth === 0}
-            onClick={(event) => {
-              event.currentTarget.blur();
-              handleUndo();
-            }}
-            title="退回上一杆球位、规则状态及上次瞄准角度与击球点（快捷键 U 或 Ctrl+Z）"
-          >
-            悔杆{undoDepth > 0 ? ` (${undoDepth})` : ""}
-          </button>
-
-          <div className="audio-control" aria-label="音效控制">
+      {isLocalMatch ? (
+        <MatchScoreBar
+          phase={matchPhase}
+          match={matchState}
+          ballOnLabel={ballOnLabel}
+          ballOnDotClass={ballOnDotClass}
+          effectiveMuted={effectiveMuted}
+          volume={volume}
+          isToolbarOpen={isToolbarOpen}
+          activeGuidelineLabel={activeGuidelineLabel}
+          onToggleMute={handleToggleMute}
+          onVolumeChange={handleVolumeChange}
+          onToggleToolbar={() => setIsToolbarOpen((prev) => !prev)}
+          onRequestConcede={() => setConfirmDialog("concede")}
+          onRequestExitToPractice={handleRequestExitToPractice}
+        />
+      ) : (
+        <header className="top-bar">
+          <div className="brand">
+            <span className="brand-dot" />
+            <h1>2D 硬核斯诺克</h1>
             <button
               type="button"
-              className={`mute-btn ${effectiveMuted ? "is-muted" : ""}`}
-              onClick={handleToggleMute}
-              title={effectiveMuted ? "取消静音" : "静音"}
-              aria-label={effectiveMuted ? "取消静音" : "静音"}
-              aria-pressed={effectiveMuted}
+              className={`badge mode-badge-btn ${rules.mode === "free-table" ? "is-free-table" : ""}`}
+              onClick={(event) => {
+                event.currentTarget.blur();
+                handleModeChange(rules.mode === "rule-break" ? "free-table" : "rule-break");
+              }}
+              title="点击快速切换「规则清台练习」与「自由摆球模式」"
             >
-              {effectiveMuted ? "静音" : "音效"}
+              {rules.mode === "rule-break" ? "规则清台练习" : "自由摆球模式"}
             </button>
-            <input
-              type="range"
-              className="volume-slider"
-              min={0}
-              max={100}
-              step={5}
-              value={effectiveMuted ? 0 : Math.round(volume * 100)}
-              onChange={handleVolumeChange}
-              onPointerUp={(event) => event.currentTarget.blur()}
-              aria-label="主音量"
-            />
+            <button
+              type="button"
+              className="local-match-entry-btn"
+              onClick={(event) => {
+                event.currentTarget.blur();
+                setIsMatchSetupOpen(true);
+              }}
+              title="开启同屏本地双人对局（完整 WPBSA 对抗与 BO1/3/5 赛制）"
+            >
+              本地双人对局
+            </button>
           </div>
 
-          <button
-            type="button"
-            className={`toolbar-toggle-btn ${isToolbarOpen ? "is-open" : ""}`}
-            onClick={() => setIsToolbarOpen((prev) => !prev)}
-            aria-expanded={isToolbarOpen}
-            aria-controls="collapsible-practice-toolbar"
-          >
-            工具栏 · {activeGuidelineLabel} {isToolbarOpen ? "▴" : "▾"}
-          </button>
+          <div className="status-group">
+            {rules.mode === "rule-break" ? (
+              <>
+                <span
+                  className={`ball-on-pill ${rules.isRespottedBlack ? "is-respotted" : ""} ${rules.isFreeBallActive ? "is-free-ball" : ""}`}
+                >
+                  <span className={`ball-dot ${ballOnDotClass}`} />
+                  {ballOnLabel}
+                </span>
 
-          <button type="button" className="reset-btn" onClick={handleReset}>
-            重新摆球
-          </button>
-        </div>
-      </header>
+                <span className="metric-chip">
+                  单杆 <strong>{rules.currentBreak}</strong>
+                </span>
+                <span className="metric-chip">
+                  最高 <strong>{rules.highestBreak}</strong>
+                </span>
+                <span className="metric-chip">
+                  剩余 <strong>{rules.remainingPoints}</strong>
+                </span>
+                <span className="metric-chip" title="本局得分 : 犯规罚分（平分进入争黑）">
+                  局分 <strong>{rules.frameScore}:{rules.opponentScore}</strong>
+                </span>
+              </>
+            ) : (
+              <span className="ball-on-pill is-free-table-pill">
+                自由摆球 · {RACK_PRESET_LABELS_ZH[activePreset]}（可拖拽任意球）
+              </span>
+            )}
+
+            <button
+              type="button"
+              className="undo-btn"
+              disabled={undoDepth === 0}
+              onClick={(event) => {
+                event.currentTarget.blur();
+                handleUndo();
+              }}
+              title="退回上一杆球位、规则状态及上次瞄准角度与击球点（快捷键 U 或 Ctrl+Z）"
+            >
+              悔杆{undoDepth > 0 ? ` (${undoDepth})` : ""}
+            </button>
+
+            <div className="audio-control" aria-label="音效控制">
+              <button
+                type="button"
+                className={`mute-btn ${effectiveMuted ? "is-muted" : ""}`}
+                onClick={handleToggleMute}
+                title={effectiveMuted ? "取消静音" : "静音"}
+                aria-label={effectiveMuted ? "取消静音" : "静音"}
+                aria-pressed={effectiveMuted}
+              >
+                {effectiveMuted ? "静音" : "音效"}
+              </button>
+              <input
+                type="range"
+                className="volume-slider"
+                min={0}
+                max={100}
+                step={5}
+                value={effectiveMuted ? 0 : Math.round(volume * 100)}
+                onChange={handleVolumeChange}
+                onPointerUp={(event) => event.currentTarget.blur()}
+                aria-label="主音量"
+              />
+            </div>
+
+            <button
+              type="button"
+              className={`toolbar-toggle-btn ${isToolbarOpen ? "is-open" : ""}`}
+              onClick={() => setIsToolbarOpen((prev) => !prev)}
+              aria-expanded={isToolbarOpen}
+              aria-controls="collapsible-practice-toolbar"
+            >
+              工具栏 · {activeGuidelineLabel} {isToolbarOpen ? "▴" : "▾"}
+            </button>
+
+            <button type="button" className="reset-btn" onClick={handleReset}>
+              重新摆球
+            </button>
+          </div>
+        </header>
+      )}
 
       {isToolbarOpen && (
         <div
@@ -1683,50 +2195,58 @@ export function App() {
           role="region"
           aria-label="折叠工具栏"
         >
-          <div className="toolbar-section">
-            <span className="toolbar-label">模式</span>
-            <div className="segmented-toggle" role="group" aria-label="练球模式">
-              <button
-                type="button"
-                className={`seg-btn ${rules.mode === "rule-break" ? "active" : ""}`}
-                onClick={(event) => {
-                  event.currentTarget.blur();
-                  handleModeChange("rule-break");
-                }}
-              >
-                规则清台
-              </button>
-              <button
-                type="button"
-                className={`seg-btn ${rules.mode === "free-table" ? "active" : ""}`}
-                onClick={(event) => {
-                  event.currentTarget.blur();
-                  handleModeChange("free-table");
-                }}
-              >
-                自由摆球
-              </button>
-            </div>
-          </div>
+          {!isLocalMatch ? (
+            <>
+              <div className="toolbar-section">
+                <span className="toolbar-label">模式</span>
+                <div className="segmented-toggle" role="group" aria-label="练球模式">
+                  <button
+                    type="button"
+                    className={`seg-btn ${rules.mode === "rule-break" ? "active" : ""}`}
+                    onClick={(event) => {
+                      event.currentTarget.blur();
+                      handleModeChange("rule-break");
+                    }}
+                  >
+                    规则清台
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${rules.mode === "free-table" ? "active" : ""}`}
+                    onClick={(event) => {
+                      event.currentTarget.blur();
+                      handleModeChange("free-table");
+                    }}
+                  >
+                    自由摆球
+                  </button>
+                </div>
+              </div>
 
-          <div className="toolbar-section">
-            <span className="toolbar-label">阵型</span>
-            <div className="segmented-toggle" role="group" aria-label="摆球阵型">
-              {RACK_PRESET_ORDER.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`seg-btn ${activePreset === preset ? "active" : ""}`}
-                  onClick={(event) => {
-                    event.currentTarget.blur();
-                    handleLoadPreset(preset);
-                  }}
-                >
-                  {RACK_PRESET_LABELS_ZH[preset]}
-                </button>
-              ))}
-            </div>
-          </div>
+              <div className="toolbar-section">
+                <span className="toolbar-label">阵型</span>
+                <div className="segmented-toggle" role="group" aria-label="摆球阵型">
+                  {RACK_PRESET_ORDER.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`seg-btn ${activePreset === preset ? "active" : ""}`}
+                      onClick={(event) => {
+                        event.currentTarget.blur();
+                        handleLoadPreset(preset);
+                      }}
+                    >
+                      {RACK_PRESET_LABELS_ZH[preset]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <span className="toolbar-match-note">
+              本地双人公平对抗 · 已关闭自由摆球与悔杆 · 双方统一辅助线档位
+            </span>
+          )}
 
           <div className="toolbar-section">
             <span className="toolbar-label">残影 (T)</span>
@@ -1813,7 +2333,10 @@ export function App() {
           onContextMenu={(event) => event.preventDefault()}
         />
 
-        {rules.mode === "free-table" && phase === "AIMING" && pottedTrayItems.length > 0 && (
+        {!isLocalMatch &&
+          rules.mode === "free-table" &&
+          phase === "AIMING" &&
+          pottedTrayItems.length > 0 && (
           <aside className="pocket-tray" aria-label="已落袋球槽（拖回台面）">
             <span className="pocket-tray-label">球槽（按住拖上台）</span>
             <div className="pocket-tray-balls">
@@ -1834,7 +2357,82 @@ export function App() {
           </aside>
         )}
 
-        {rules.mode === "rule-break" &&
+        {isLocalMatch &&
+          matchPhase === "FOUL_DECISION" &&
+          matchState.pendingFoulDecision &&
+          matchState.lastOutcome && (
+          <section className="foul-decision-panel" role="dialog" aria-label="双人犯规决策面板">
+            <div className="foul-decision-header">
+              <span className="foul-decision-title">
+                请 {matchState.players[matchState.pendingFoulDecision.decisionSeat].name} 决策 ·{" "}
+                {matchState.players[matchState.pendingFoulDecision.offenderSeat].name} 犯规
+              </span>
+              <span className="foul-decision-penalty">罚分 +{matchState.lastOutcome.foulPoints}</span>
+            </div>
+            <ul className="foul-reason-list">
+              {matchState.lastOutcome.foulReasons.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+            {matchState.lastOutcome.respottedColors.length > 0 && (
+              <p className="foul-decision-meta">
+                已复位彩球：
+                {matchState.lastOutcome.respottedColors.map((c) => COLOR_LABELS_ZH[c]).join("、")}
+              </p>
+            )}
+            {matchState.snookers.isRequired && !matchState.pendingFoulDecision.canCallMiss && (
+              <p className="foul-decision-meta">
+                当前已进入超分阶段（需斯诺克），按 WPBSA 规则不提供复位重打（Miss）。
+              </p>
+            )}
+            {matchState.pendingFoulDecision.canTakeFreeBall && (
+              <p className="foul-decision-snooker">
+                已触发障碍球（斯诺克）几何判定：
+                {matchState.players[matchState.pendingFoulDecision.decisionSeat].name}
+                可选择启用自由球（Free Ball）。
+              </p>
+            )}
+            <div className="foul-decision-actions">
+              <button
+                type="button"
+                className="foul-btn primary"
+                onClick={() => handleMatchFoulDecision("take-turn")}
+              >
+                {matchState.pendingFoulDecision.nextPhaseOnContinue === "PLACING_CUE_BALL"
+                  ? "自己接手（开球区摆球）"
+                  : "自己接手打"}
+              </button>
+              <button
+                type="button"
+                className="foul-btn play-again"
+                onClick={() => handleMatchFoulDecision("play-again")}
+              >
+                让 {matchState.players[matchState.pendingFoulDecision.offenderSeat].name} 重打（Play Again）
+              </button>
+              {matchState.pendingFoulDecision.canCallMiss && (
+                <button
+                  type="button"
+                  className="foul-btn miss"
+                  onClick={() => handleMatchFoulDecision("miss")}
+                >
+                  复位重打（Miss）
+                </button>
+              )}
+              {matchState.pendingFoulDecision.canTakeFreeBall && (
+                <button
+                  type="button"
+                  className="foul-btn free-ball"
+                  onClick={() => handleMatchFoulDecision("free-ball")}
+                >
+                  启用自由球（Free Ball）
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {!isLocalMatch &&
+          rules.mode === "rule-break" &&
           phase === "FOUL_DECISION" &&
           rules.pendingFoulDecision &&
           rules.lastOutcome && (
@@ -1891,19 +2489,19 @@ export function App() {
           </section>
         )}
 
-        {rules.mode === "rule-break" && phase === "AIMING" && rules.isFreeBallActive && (
+        {activePhase === "AIMING" && activeIsFreeBall && (
           <div className={`free-ball-bar ${awaitingFreeBallNomination ? "is-locked" : ""}`}>
             <span className="free-ball-bar-text">
               {awaitingFreeBallNomination
-                ? `自由球指球（必选，按 ${currentBallOnPoints} 分计）：`
-                : `已指自由球：${nominatedFreeBallOption?.label ?? ""}（按 ${currentBallOnPoints} 分计，可切换）`}
+                ? `${isLocalMatch ? `请 ${matchActivePlayerName} 指定自由球` : "自由球指球"}（必选，按 ${currentBallOnPoints} 分计）：`
+                : `${isLocalMatch ? `${matchActivePlayerName} ` : ""}已指自由球：${nominatedFreeBallOption?.label ?? ""}（按 ${currentBallOnPoints} 分计，可切换）`}
             </span>
             <div className="free-ball-chips">
               {freeBallOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
-                  className={`free-ball-chip ${rules.freeBallBallId === opt.id ? "active" : ""}`}
+                  className={`free-ball-chip ${activeFreeBallId === opt.id ? "active" : ""}`}
                   onClick={() => handleNominateFreeBall(opt.id)}
                 >
                   <span className={`ball-dot ${opt.kind}`} />
@@ -1911,6 +2509,12 @@ export function App() {
                 </button>
               ))}
             </div>
+          </div>
+        )}
+
+        {isLocalMatch && turnToast && !stageNotice && matchPhase !== "FOUL_DECISION" && (
+          <div className="turn-switch-toast" role="status" aria-live="polite">
+            {turnToast}
           </div>
         )}
 
@@ -1925,12 +2529,72 @@ export function App() {
           </div>
         )}
 
-        {isLoupeActive && phase === "AIMING" && !awaitingFreeBallNomination && (
+        {isLoupeActive && activePhase === "AIMING" && !awaitingFreeBallNomination && (
           <div className="stage-badge loupe-badge">局部放大 {LOUPE_TARGET_ZOOM.toFixed(1)}× · 松开 Z 恢复全桌</div>
         )}
 
-        {isFastForwarding && phase === "SIMULATING" && (
+        {isFastForwarding && activePhase === "SIMULATING" && (
           <div className="stage-badge ff-badge">3× 无损快进中 · 松开 Space 恢复常速</div>
+        )}
+
+        {isLocalMatch && (
+          <MatchSummaryModal
+            phase={matchPhase}
+            match={matchState}
+            onStartNextFrame={handleStartNextMatchFrame}
+            onRematch={handleRematchLocalMatch}
+            onOpenNewSetup={() => setIsMatchSetupOpen(true)}
+            onExitToPractice={exitLocalMatchToPractice}
+          />
+        )}
+
+        {isMatchSetupOpen && (
+          <MatchSetupModal
+            initialConfig={matchConfig}
+            onCancel={() => setIsMatchSetupOpen(false)}
+            onStart={handleStartLocalMatch}
+          />
+        )}
+
+        {confirmDialog !== null && isLocalMatch && (
+          <div className="modal-backdrop" role="presentation" onClick={() => setConfirmDialog(null)}>
+            <section
+              className="match-modal confirm-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label={confirmDialog === "concede" ? "确认认输本局" : "确认返回单人练球"}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="match-modal-header">
+                <h2>{confirmDialog === "concede" ? "确认认输本局？" : "返回单人自由练球？"}</h2>
+              </div>
+              <p className="confirm-modal-desc">
+                {confirmDialog === "concede"
+                  ? `确认由 ${matchState.players[matchConcedeActorSeat].name} 主动认输第 ${matchState.frameNumber} 局，立即将本局判给 ${matchState.players[matchConcedeActorSeat === 0 ? 1 : 0].name}？`
+                  : "当前双人对局尚未结束，离开后本场比分与局数将不会保留，确定返回单人练球吗？"}
+              </p>
+              <div className="match-modal-actions">
+                <button
+                  type="button"
+                  className="foul-btn primary"
+                  onClick={() => setConfirmDialog(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="foul-btn danger"
+                  onClick={
+                    confirmDialog === "concede"
+                      ? handleConfirmConcede
+                      : exitLocalMatchToPractice
+                  }
+                >
+                  {confirmDialog === "concede" ? "确认认输" : "确认返回"}
+                </button>
+              </div>
+            </section>
+          </div>
         )}
       </main>
 
@@ -1965,7 +2629,7 @@ export function App() {
             >
               {describePowerPace(powerRatio)}
             </span>
-            {isAngleLocked && phase === "AIMING" && (
+            {isAngleLocked && activePhase === "AIMING" && (
               <button type="button" className="unlock-btn" onClick={unlockAim}>
                 解锁方向
               </button>
