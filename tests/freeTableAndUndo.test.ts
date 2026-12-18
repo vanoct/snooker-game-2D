@@ -7,7 +7,7 @@ import type { BallState, RackPresetId } from "../src/core/types";
 
 const ALL_PRESETS: readonly RackPresetId[] = [
   "standard",
-  "straight-pot",
+  "snake-clearance",
   "black-spot-break",
   "long-pot-screw",
   "snooker-escape",
@@ -139,6 +139,27 @@ describe("T6 Free Table mode, 5 Rack Presets, Multi-step Undo, and Shot Trail", 
         expect(isSnookeredOnBallOn(snap.balls as BallState[], { kind: "red" }, table)).toBe(true);
       }
     }
+  });
+
+  it("loads snake clearance in rule-break mode with all 15 reds on a serpentine line, 6 colors on spots, and 147 remaining", () => {
+    const session = createPracticeSession({ seed: 604, mode: "rule-break" });
+    const snap = session.loadPreset("snake-clearance", 604);
+    expect(snap.activePreset).toBe("snake-clearance");
+    expect(snap.phase).toBe("AIMING");
+    expect(snap.rules.ballOn).toEqual({ kind: "red" });
+    expect(snap.rules.remainingPoints).toBe(147);
+
+    const reds = snap.balls.filter((b) => b.kind === "red" && !b.potted);
+    const colors = snap.balls.filter(
+      (b) => b.kind !== "red" && b.kind !== "cue" && !b.potted,
+    );
+    expect(reds.length).toBe(15);
+    expect(colors.length).toBe(6);
+    // Serpentine line weaves across both halves of the table rather than sitting on a single row
+    const redYs = reds.map((b) => b.y);
+    expect(Math.max(...redYs) - Math.min(...redYs)).toBeGreaterThan(
+      STANDARD_TABLE_DIMENSIONS.height * 0.4,
+    );
   });
 
   it("supports multi-step undo across consecutive shots, restoring exact ball positions, rule state, aim angle, power, and cue tip offset", () => {

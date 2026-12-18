@@ -2,11 +2,15 @@ export type ColorBallKind = "yellow" | "green" | "brown" | "blue" | "pink" | "bl
 
 export type BallKind = "cue" | "red" | ColorBallKind;
 
+export type PottedBallKind = Exclude<BallKind, "cue">;
+
+export type PottedBallCounts = Readonly<Record<PottedBallKind, number>>;
+
 export type PracticeMode = "rule-break" | "free-table";
 
 export type RackPresetId =
   | "standard"
-  | "straight-pot"
+  | "snake-clearance"
   | "black-spot-break"
   | "long-pot-screw"
   | "snooker-escape";
@@ -357,6 +361,7 @@ export interface MatchPlayerState {
   readonly matchHighestBreak: number;
   readonly frameFoulPointsConceded: number;
   readonly matchFoulPointsConceded: number;
+  readonly pottedBallCounts: PottedBallCounts;
 }
 
 export interface MatchPendingFoulDecision {

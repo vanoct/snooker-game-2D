@@ -12,7 +12,7 @@ import type {
 
 export const RACK_PRESET_LABELS_ZH: Record<RackPresetId, string> = {
   standard: "标准开球",
-  "straight-pot": "直线球",
+  "snake-clearance": "蛇彩清台",
   "black-spot-break": "黑球围球",
   "long-pot-screw": "长台拉杆",
   "snooker-escape": "解球/自由球",
@@ -145,24 +145,26 @@ export function createPresetRack(
   const centerY = table.height * 0.5;
   const spots = getTableSpots(table);
 
-  if (preset === "straight-pot") {
-    // Classic straight-in pot & cue-ball control line-up:
-    // First shot is dead-straight into top-right pocket, plus 4 spaced centre-line straight reds
-    const topRightX = table.width;
-    const diagDx = -0.82;
-    const diagDy = 0.57;
-    const diagLen = Math.hypot(diagDx, diagDy);
-    const ux = diagDx / diagLen;
-    const uy = diagDy / diagLen;
-    const red1 = { x: topRightX + ux * 0.72, y: uy * 0.72 };
-    const cuePos = { x: topRightX + ux * 1.28, y: uy * 1.28 };
-    return buildDrillRack(table, cuePos, [
-      red1,
-      { x: spots.brown.x + 0.52, y: centerY },
-      { x: spots.blue.x + 0.44, y: centerY },
-      { x: spots.pink.x - 0.24, y: centerY },
-      { x: spots.pink.x + 0.28, y: centerY },
-    ]);
+  if (preset === "snake-clearance") {
+    // Snooker snake clearance drill: all 15 reds weave in an S-shaped serpentine line across
+    // the table while the 6 colours stay on their standard spots, so the full WPBSA
+    // red-colour rotation, colour respots, and final colour clearance play out naturally.
+    const snakeRedCount = 15;
+    const startX = table.width * 0.28;
+    const endX = table.width * 0.873;
+    const stepX = (endX - startX) / (snakeRedCount - 1);
+    const amplitude = table.height * 0.236;
+    const phase = 0.884;
+    const phaseStep = (1.5 * 2 * Math.PI) / (snakeRedCount - 1);
+    const snakeRedPositions = Array.from({ length: snakeRedCount }, (_, index) => ({
+      x: startX + stepX * index,
+      y: centerY + amplitude * Math.sin(phase + phaseStep * index),
+    }));
+    const cuePos = {
+      x: table.baulkLineX,
+      y: centerY + table.dZoneRadius * 0.56,
+    };
+    return buildDrillRack(table, cuePos, snakeRedPositions);
   }
 
   if (preset === "black-spot-break") {

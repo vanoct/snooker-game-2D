@@ -1,8 +1,17 @@
 import type { FrameResultSummary, MatchPhase, MatchState } from "../core/types";
 
+export interface OnlineSummaryReadyState {
+  readonly myReady: boolean;
+  readonly opponentReady: boolean;
+  readonly opponentConnected: boolean;
+  readonly opponentLeftRoom: boolean;
+  readonly isConnected: boolean;
+}
+
 interface MatchSummaryModalProps {
   readonly phase: MatchPhase;
   readonly match: MatchState;
+  readonly onlineReady?: OnlineSummaryReadyState;
   readonly onStartNextFrame: () => void;
   readonly onRematch: () => void;
   readonly onOpenNewSetup: () => void;
@@ -18,6 +27,7 @@ const REASON_LABELS: Record<FrameResultSummary["reason"], string> = {
 export function MatchSummaryModal({
   phase,
   match,
+  onlineReady,
   onStartNextFrame,
   onRematch,
   onOpenNewSetup,
@@ -109,7 +119,51 @@ export function MatchSummaryModal({
         )}
 
         <div className="match-modal-actions">
-          {!isMatchOver ? (
+          {onlineReady ? (
+            !isMatchOver ? (
+              <button
+                type="button"
+                className="foul-btn free-ball"
+                disabled={
+                  !onlineReady.isConnected || onlineReady.myReady || !onlineReady.opponentConnected
+                }
+                onClick={onStartNextFrame}
+              >
+                {onlineReady.opponentLeftRoom
+                  ? "对手已退出房间"
+                  : !onlineReady.isConnected
+                    ? "网络重连中，请稍候…"
+                    : !onlineReady.opponentConnected
+                      ? "对手离线，等待重连…"
+                      : onlineReady.myReady
+                        ? "已准备，等待对手确认…"
+                        : onlineReady.opponentReady
+                          ? `对手已准备 · 点击开始第 ${match.frameNumber + 1} 局`
+                          : `准备开始第 ${match.frameNumber + 1} 局（${nextBreaker.name} 开球）`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="foul-btn free-ball"
+                disabled={
+                  !onlineReady.isConnected || onlineReady.myReady || !onlineReady.opponentConnected
+                }
+                onClick={onRematch}
+              >
+                {onlineReady.opponentLeftRoom
+                  ? "对手已退出房间"
+                  : !onlineReady.isConnected
+                    ? "网络重连中，请稍候…"
+                    : !onlineReady.opponentConnected
+                      ? "对手离线，无法再来一场"
+                      : onlineReady.myReady
+                        ? "已请求再来一场，等待对手同意…"
+                        : onlineReady.opponentReady
+                          ? "对手邀请再来一场 · 点击同意开局"
+                          : "请求再来一场（同配置）"}
+              </button>
+            )
+          ) : !isMatchOver ? (
             <button type="button" className="foul-btn free-ball" onClick={onStartNextFrame}>
               开始第 {match.frameNumber + 1} 局（{nextBreaker.name} 开球）
             </button>
@@ -124,7 +178,7 @@ export function MatchSummaryModal({
             </>
           )}
           <button type="button" className="foul-btn primary" onClick={onExitToPractice}>
-            返回单人练球
+            {onlineReady ? "退出房间" : "返回单人练球"}
           </button>
         </div>
       </section>

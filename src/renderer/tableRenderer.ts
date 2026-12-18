@@ -40,6 +40,7 @@ export interface AimVisualState {
   readonly isLocked: boolean;
   readonly guidelineLevel: GuidelineLevel;
   readonly preview: AimPreview | null;
+  readonly hidden?: boolean;
 }
 
 export interface FreeTableDragVisual {
@@ -1735,7 +1736,7 @@ export function renderTableFrame(
     );
   }
 
-  if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination && !isDraggingBall) {
+  if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination && !isDraggingBall && !aim.hidden) {
     const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
     if (cueBall) {
       drawCueAndAim(ctx, cueBall, radiusPx, vp, aim, camera?.zoom ?? 1);
@@ -1748,6 +1749,7 @@ export function renderTableFrame(
     snapshot.phase === "AIMING" &&
     !awaitingFreeBallNomination &&
     !isDraggingBall &&
+    !aim.hidden &&
     camera &&
     camera.zoom > 1.15
   ) {

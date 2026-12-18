@@ -37,6 +37,8 @@ import type {
   PhysicsConfig,
   PhysicsEvent,
   PlayerSeat,
+  PottedBallCounts,
+  PottedBallKind,
   ShotRuleOutcome,
   StrikeInput,
   TableDimensions,
@@ -54,6 +56,11 @@ interface MutablePlayerStats {
   matchHighestBreak: number;
   frameFoulPointsConceded: number;
   matchFoulPointsConceded: number;
+  pottedBallCounts: Record<PottedBallKind, number>;
+}
+
+function createEmptyPottedBallCounts(): Record<PottedBallKind, number> {
+  return { red: 0, yellow: 0, green: 0, brown: 0, blue: 0, pink: 0, black: 0 };
 }
 
 interface MatchPreShotSnapshot {
@@ -102,6 +109,7 @@ function freezePlayer(p: MutablePlayerStats): MatchPlayerState {
     matchHighestBreak: p.matchHighestBreak,
     frameFoulPointsConceded: p.frameFoulPointsConceded,
     matchFoulPointsConceded: p.matchFoulPointsConceded,
+    pottedBallCounts: Object.freeze({ ...p.pottedBallCounts }) as PottedBallCounts,
   });
 }
 
@@ -132,6 +140,7 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
       matchHighestBreak: 0,
       frameFoulPointsConceded: 0,
       matchFoulPointsConceded: 0,
+      pottedBallCounts: createEmptyPottedBallCounts(),
     },
     {
       seat: 1,
@@ -143,6 +152,7 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
       matchHighestBreak: 0,
       frameFoulPointsConceded: 0,
       matchFoulPointsConceded: 0,
+      pottedBallCounts: createEmptyPottedBallCounts(),
     },
   ];
 
@@ -238,6 +248,8 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
     players[1].frameHighestBreak = 0;
     players[0].frameFoulPointsConceded = 0;
     players[1].frameFoulPointsConceded = 0;
+    players[0].pottedBallCounts = createEmptyPottedBallCounts();
+    players[1].pottedBallCounts = createEmptyPottedBallCounts();
 
     const frameRackSeed = matchSeed + frameNumber * 131;
     balls =
@@ -361,6 +373,12 @@ export function createMatchSession(options: MatchSessionOptions): MatchSession {
     if (result.outcome.isFoul) {
       striker.frameFoulPointsConceded += result.outcome.foulPoints;
       striker.matchFoulPointsConceded += result.outcome.foulPoints;
+    } else {
+      for (const kind of result.outcome.pottedKinds) {
+        if (kind !== "cue") {
+          striker.pottedBallCounts[kind] += 1;
+        }
+      }
     }
 
     ballOn = result.nextBallOn;

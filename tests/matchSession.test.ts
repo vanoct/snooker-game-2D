@@ -378,4 +378,86 @@ describe("L1 MatchSession: 2-player turns, scoring, snookers required, concede, 
     expect(endedByPot.match.matchWinnerSeat).toBe(secondShooter);
     expect(endedByPot.match.lastFrameSummary?.reason).toBe("respotted-black");
   });
+
+  it("tracks per-player legal potted ball kinds per frame, ignores foul pots, and resets on the next frame", () => {
+    const topRightX = STANDARD_TABLE_DIMENSIONS.width;
+    const bX = topRightX - 0.28;
+    const bY = 0.28;
+    const dx = topRightX - bX;
+    const dy = 0 - bY;
+    const len = Math.hypot(dx, dy);
+    const ux = dx / len;
+    const uy = dy / len;
+    const r = STANDARD_TABLE_DIMENSIONS.ballRadius;
+    const zeros = { red: 0, yellow: 0, green: 0, brown: 0, blue: 0, pink: 0, black: 0 };
+
+    // P1 legally pots red, then black on any-color -> red x1, black x1
+    const session = createMatchSession({
+      seed: 9030,
+      openingChoice: 0,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: bX - ux * 0.24, y: bY - uy * 0.24 },
+        { id: 1, kind: "red", points: 1, x: bX, y: bY },
+        { id: 21, kind: "black", points: 7, x: topRightX - 0.24, y: STANDARD_TABLE_DIMENSIONS.height - 0.24 },
+      ],
+    });
+    expect(session.getSnapshot().match.players[0].pottedBallCounts).toEqual(zeros);
+    session.strike({ angleRad: Math.atan2(uy, ux), power: 0.35, tipOffset: { x: 0, y: -0.45 } });
+    const afterRed = session.runUntilSettled();
+    expect(afterRed.match.players[0].pottedBallCounts).toEqual({ ...zeros, red: 1 });
+    expect(afterRed.match.players[1].pottedBallCounts).toEqual(zeros);
+
+    const cue1 = afterRed.balls.find((b) => b.kind === "cue")!;
+    const blk1 = afterRed.balls.find((b) => b.kind === "black")!;
+    const brDx = topRightX - blk1.x;
+    const brDy = STANDARD_TABLE_DIMENSIONS.height - blk1.y;
+    const brLen = Math.hypot(brDx, brDy);
+    const ghostX = blk1.x - (brDx / brLen) * (2 * r);
+    const ghostY = blk1.y - (brDy / brLen) * (2 * r);
+    session.strike({
+      angleRad: Math.atan2(ghostY - cue1.y, ghostX - cue1.x),
+      power: 0.55,
+      nominatedColor: "black",
+    });
+    const afterBlack = session.runUntilSettled();
+    expect(afterBlack.match.players[0].pottedBallCounts).toEqual({ ...zeros, red: 1, black: 1 });
+    expect(afterBlack.match.players[0].currentBreak).toBe(8);
+
+    // P2 legally pots pink on a pink-only table -> pink x1, and next frame resets both players' counts
+    const pinkSession = createMatchSession({
+      seed: 9031,
+      bestOf: 3,
+      openingChoice: 1,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: bX - ux * 0.24, y: bY - uy * 0.24 },
+        { id: 20, kind: "pink", points: 6, x: bX, y: bY },
+      ],
+    });
+    pinkSession.strike({ angleRad: Math.atan2(uy, ux), power: 0.35, tipOffset: { x: 0, y: -0.45 } });
+    const afterPink = pinkSession.runUntilSettled();
+    expect(afterPink.match.lastOutcome?.isFoul).toBe(false);
+    expect(afterPink.match.players[0].pottedBallCounts).toEqual(zeros);
+    expect(afterPink.match.players[1].pottedBallCounts).toEqual({ ...zeros, pink: 1 });
+    expect(afterPink.phase).toBe("FRAME_OVER");
+    expect(pinkSession.startNextFrame()).toBe(true);
+    const nextFrame = pinkSession.getSnapshot();
+    expect(nextFrame.match.players[0].pottedBallCounts).toEqual(zeros);
+    expect(nextFrame.match.players[1].pottedBallCounts).toEqual(zeros);
+
+    // Foul pot (pink potted while red is ball on) must not count
+    const foulSession = createMatchSession({
+      seed: 9032,
+      openingChoice: 0,
+      initialBalls: [
+        { id: 0, kind: "cue", points: 0, x: bX - ux * 0.24, y: bY - uy * 0.24 },
+        { id: 20, kind: "pink", points: 6, x: bX, y: bY },
+        { id: 1, kind: "red", points: 1, x: 1.0, y: 0.889 },
+      ],
+    });
+    foulSession.strike({ angleRad: Math.atan2(uy, ux), power: 0.35, tipOffset: { x: 0, y: -0.45 } });
+    const afterFoul = foulSession.runUntilSettled();
+    expect(afterFoul.match.lastOutcome?.isFoul).toBe(true);
+    expect(afterFoul.match.lastOutcome?.pottedKinds).toContain("pink");
+    expect(afterFoul.match.players[0].pottedBallCounts).toEqual(zeros);
+  });
 });
