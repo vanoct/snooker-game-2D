@@ -267,7 +267,8 @@ describe("N1 Authoritative LAN/Online WebSocket Server", () => {
     server = createSnookerServer({
       port: 0,
       host: "127.0.0.1",
-      staticDir: "dist",
+      // Use tracked assets so the traversal test also runs before the build.
+      staticDir: "public",
       maxRooms: 1,
       disconnectGraceMs: 40,
       generateSeed: () => 20260302,
