@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { getTableSpots, STANDARD_TABLE_DIMENSIONS } from "../src/core/config";
+import { ESCAPE_DRILLS } from "../src/core/escapeDrills";
+import { buildTableGeometry } from "../src/core/pockets";
 import { createPracticeSession } from "../src/core/practiceSession";
-import type { InitialBallPlacement } from "../src/core/types";
+import type { InitialBallPlacement, RackPresetId } from "../src/core/types";
 
 describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, respot, clearance", () => {
   it("starts a standard frame in PLACING_CUE_BALL, clamps cursor inside D-Zone, blocks < 2R+0.5mm overlap, and confirms placement", () => {
@@ -9,6 +11,7 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     const start = session.getSnapshot();
 
     expect(start.phase).toBe("PLACING_CUE_BALL");
+    expect(start.cuePlacementArea).toBe("d-zone");
     expect(start.rules.ballOn).toEqual({ kind: "red" });
     expect(start.rules.currentBreak).toBe(0);
     expect(start.rules.highestBreak).toBe(0);
@@ -46,6 +49,143 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     expect(cue.potted).toBe(false);
     expect(cue.x).toBeCloseTo(clearX, 6);
     expect(cue.y).toBeCloseTo(clearY, 6);
+  });
+
+  it("allows cue placement anywhere playable when loading a non-standard practice rack", () => {
+    const session = createPracticeSession({ seed: 2026, mode: "rule-break" });
+    const start = session.loadPreset("snake-clearance");
+    expect(start.phase).toBe("PLACING_CUE_BALL");
+    expect(start.cuePlacementArea).toBe("full-table");
+    const cue = start.balls.find((b) => b.kind === "cue")!;
+    expect(cue.potted).toBe(true);
+    expect(session.previewCueBallPlacement(cue.x, cue.y)).toMatchObject({
+      x: cue.x, y: cue.y, isValid: true,
+    });
+
+    const red = start.balls.find((b) => b.kind === "red" && !b.potted)!;
+    expect(session.previewCueBallPlacement(red.x, red.y)).toMatchObject({
+      isValid: false, blockingBallIds: [red.id],
+    });
+    expect(session.placeCueBall(red.x, red.y)).toBe(false);
+    expect(session.placeBall(red.id, 1.4, 0.3)).toBe(false);
+    session.strike({ angleRad: 0, power: 0.5 });
+    expect(session.getSnapshot().shotCount).toBe(0);
+
+    const outsideD = { x: 2.3, y: 1.3 };
+    expect(session.previewCueBallPlacement(outsideD.x, outsideD.y)).toMatchObject({
+      ...outsideD, isValid: true,
+    });
+    expect(session.placeCueBall(outsideD.x, outsideD.y)).toBe(true);
+    const aiming = session.getSnapshot();
+    expect(aiming.phase).toBe("AIMING");
+    expect(aiming.cuePlacementArea).toBeNull();
+    expect(aiming.balls.find((b) => b.kind === "cue")).toMatchObject({
+      ...outsideD, potted: false,
+    });
+    expect(aiming.balls.filter((b) => b.kind !== "cue")).toEqual(
+      start.balls.filter((b) => b.kind !== "cue"),
+    );
+    expect(session.placeCueBall(2.1, 1.3)).toBe(false);
+  });
+
+  it.each<RackPresetId>([
+    "snake-clearance", "black-spot-break", "long-pot-screw",
+  ])("preserves the %s preset cue position at initial placement and after resetting", (preset) => {
+    const session = createPracticeSession({ seed: 2026, mode: "rule-break", preset });
+    const initial = session.getSnapshot();
+    const presetCue = initial.balls.find((b) => b.kind === "cue")!;
+    expect(initial.phase).toBe("PLACING_CUE_BALL");
+    expect(initial.cuePlacementArea).toBe("full-table");
+    expect(session.previewCueBallPlacement(presetCue.x, presetCue.y)).toMatchObject({
+      x: presetCue.x, y: presetCue.y, isValid: true,
+    });
+    expect(session.placeCueBall(2.3, 1.3)).toBe(true);
+
+    const reset = session.resetRack();
+    expect(reset.phase).toBe("PLACING_CUE_BALL");
+    expect(reset.cuePlacementArea).toBe("full-table");
+    expect(reset.balls).toEqual(initial.balls);
+
+    const switched = session.setMode("free-table");
+    expect(switched.phase).toBe("AIMING");
+    expect(switched.cuePlacementArea).toBeNull();
+    expect(switched.balls.find((b) => b.kind === "cue")).toMatchObject({
+      x: presetCue.x, y: presetCue.y, potted: false,
+    });
+    expect(session.placeBall(0, 2.3, 1.3)).toBe(true);
+    const ruleAgain = session.setMode("rule-break");
+    expect(ruleAgain.phase).toBe("AIMING");
+    expect(ruleAgain.cuePlacementArea).toBeNull();
+    expect(ruleAgain.balls.find((b) => b.kind === "cue")).toMatchObject({
+      x: 2.3, y: 1.3, potted: false,
+    });
+  });
+
+  it.each<RackPresetId>(ESCAPE_DRILLS.map((drill) => drill.id))(
+    "fixes the cue ball directly in AIMING for escape drill %s in rule-break mode",
+    (preset) => {
+      const session = createPracticeSession({ seed: 2026, mode: "rule-break", preset });
+      const initial = session.getSnapshot();
+      const presetCue = initial.balls.find((b) => b.kind === "cue")!;
+      expect(initial.phase).toBe("AIMING");
+      expect(initial.cuePlacementArea).toBeNull();
+      expect(presetCue.potted).toBe(false);
+      expect(session.placeCueBall(2.3, 1.3)).toBe(false);
+      expect(session.placeBall(0, 2.3, 1.3)).toBe(false);
+
+      const reset = session.resetRack();
+      expect(reset.phase).toBe("AIMING");
+      expect(reset.cuePlacementArea).toBeNull();
+      expect(reset.balls).toEqual(initial.balls);
+    },
+  );
+
+  it("clamps full-table cue placement inside the cushions and outside all pocket and jaw zones", () => {
+    const session = createPracticeSession({ seed: 2026, mode: "rule-break", preset: "snake-clearance" });
+    const { table, physics } = session.getSnapshot();
+    const { pockets, jaws } = buildTableGeometry(table);
+    for (const pocket of pockets) {
+      const preview = session.previewCueBallPlacement(pocket.x, pocket.y);
+      expect(preview.isValid).toBe(true);
+      expect(preview.x).toBeGreaterThanOrEqual(table.ballRadius);
+      expect(preview.x).toBeLessThanOrEqual(table.width - table.ballRadius);
+      expect(preview.y).toBeGreaterThanOrEqual(table.ballRadius);
+      expect(preview.y).toBeLessThanOrEqual(table.height - table.ballRadius);
+      for (const p of pockets) {
+        expect(Math.hypot(preview.x - p.x, preview.y - p.y)).toBeGreaterThan(p.dropRadius + physics.pocketFallPullMargin);
+      }
+      for (const jaw of jaws) {
+        expect(Math.hypot(preview.x - jaw.x, preview.y - jaw.y)).toBeGreaterThanOrEqual(jaw.radius + table.ballRadius);
+      }
+      expect(session.placeCueBall(preview.x, preview.y)).toBe(true);
+      const confirmedCue = session.getSnapshot().balls.find((b) => b.kind === "cue")!;
+      expect(confirmedCue.potted).toBe(false);
+      expect(confirmedCue.x).toBeCloseTo(preview.x, 10);
+      expect(confirmedCue.y).toBeCloseTo(preview.y, 10);
+      session.resetRack();
+    }
+  });
+
+  it("keeps in-off replacement in the D-Zone even after an unrestricted practice-rack setup", () => {
+    const session = createPracticeSession({ seed: 2026, mode: "rule-break", preset: "snake-clearance" });
+    const x = 3.35;
+    const y = 0.22;
+    expect(session.placeCueBall(x, y)).toBe(true);
+    session.strike({ angleRad: Math.atan2(-y, STANDARD_TABLE_DIMENSIONS.width - x), power: 0.55 });
+    expect(session.runUntilSettled().phase).toBe("FOUL_DECISION");
+    expect(session.resolveFoulDecision("continue")).toBe(true);
+    const after = session.getSnapshot();
+    expect(after.phase).toBe("PLACING_CUE_BALL");
+    expect(after.cuePlacementArea).toBe("d-zone");
+    const preview = session.previewCueBallPlacement(2.3, 1.3);
+    expect(preview.x).toBeLessThanOrEqual(after.table.baulkLineX);
+
+    const undo = session.undo()!;
+    expect(undo.snapshot.phase).toBe("AIMING");
+    expect(undo.snapshot.cuePlacementArea).toBeNull();
+    expect(undo.snapshot.balls.find((b) => b.kind === "cue")).toMatchObject({ x, y, potted: false });
+    expect(session.resetRack().cuePlacementArea).toBe("full-table");
+    expect(session.loadPreset("standard").cuePlacementArea).toBe("d-zone");
   });
 
   it("re-enters PLACING_CUE_BALL after a cue-ball scratch (in-off) and awards foul penalty", () => {
@@ -375,6 +515,7 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     const sessionTie = createPracticeSession({
       seed: 21,
       mode: "rule-break",
+      preset: "snake-clearance",
       initialScores: { frameScore: 13, opponentScore: 20 },
       initialBalls: [
         { id: 0, kind: "cue", points: 0, x: tX - ux * 0.22, y: tY - uy * 0.22 },
@@ -383,6 +524,8 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     });
 
     expect(sessionTie.getSnapshot().rules.ballOn).toEqual({ kind: "color", color: "black" });
+    expect(sessionTie.getSnapshot().phase).toBe("AIMING");
+    expect(sessionTie.getSnapshot().cuePlacementArea).toBeNull();
     sessionTie.strike({ angleRad: Math.atan2(uy, ux), power: 0.38, tipOffset: { x: 0, y: -0.4 } });
     const afterTieBlack = sessionTie.runUntilSettled();
 
@@ -391,6 +534,7 @@ describe("T4 Rule-Enforced Break: D-Zone placement, alternation, nomination, res
     expect(afterTieBlack.rules.isRespottedBlack).toBe(true);
     expect(afterTieBlack.rules.lastOutcome?.enteredRespottedBlack).toBe(true);
     expect(afterTieBlack.phase).toBe("PLACING_CUE_BALL");
+    expect(afterTieBlack.cuePlacementArea).toBe("d-zone");
     expect(afterTieBlack.rules.ballOn).toEqual({ kind: "color", color: "black" });
 
     const respottedBlack = afterTieBlack.balls.find((b) => b.kind === "black")!;

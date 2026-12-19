@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STANDARD_TABLE_DIMENSIONS } from "../src/core/config";
+import { getTableSpots, STANDARD_TABLE_DIMENSIONS } from "../src/core/config";
 import { buildTableGeometry } from "../src/core/pockets";
 import { createPracticeSession } from "../src/core/practiceSession";
 import { isSnookeredOnBallOn, PLACEMENT_CLEARANCE_GAP_METERS } from "../src/core/rules";
@@ -141,11 +141,11 @@ describe("T6 Free Table mode, 5 Rack Presets, Multi-step Undo, and Shot Trail", 
     }
   });
 
-  it("loads snake clearance in rule-break mode with all 15 reds on a serpentine line, 6 colors on spots, and 147 remaining", () => {
+  it("loads snake clearance in rule-break mode with 7/5/3 reds evenly spaced on the centerline, 6 colors on spots, and 147 remaining", () => {
     const session = createPracticeSession({ seed: 604, mode: "rule-break" });
     const snap = session.loadPreset("snake-clearance", 604);
     expect(snap.activePreset).toBe("snake-clearance");
-    expect(snap.phase).toBe("AIMING");
+    expect(snap.phase).toBe("PLACING_CUE_BALL");
     expect(snap.rules.ballOn).toEqual({ kind: "red" });
     expect(snap.rules.remainingPoints).toBe(147);
 
@@ -155,11 +155,32 @@ describe("T6 Free Table mode, 5 Rack Presets, Multi-step Undo, and Shot Trail", 
     );
     expect(reds.length).toBe(15);
     expect(colors.length).toBe(6);
-    // Serpentine line weaves across both halves of the table rather than sitting on a single row
-    const redYs = reds.map((b) => b.y);
-    expect(Math.max(...redYs) - Math.min(...redYs)).toBeGreaterThan(
-      STANDARD_TABLE_DIMENSIONS.height * 0.4,
-    );
+
+    // Line-up A: seven between brown and blue, five between blue and pink,
+    // and three between pink and black, in metres on a standard 12ft table.
+    const expectedRedXs = [
+      0.8679375, 0.998875, 1.1298125, 1.26075, 1.3916875, 1.522625, 1.6535625,
+      1.9332083, 2.0819167, 2.230625, 2.3793333, 2.5280417,
+      2.8188125, 2.960875, 3.1029375,
+    ];
+    const sortedReds = [...reds].sort((a, b) => a.x - b.x);
+    for (const [index, red] of sortedReds.entries()) {
+      expect(red.x).toBeCloseTo(expectedRedXs[index], 6);
+      expect(red.y).toBeCloseTo(0.889, 6);
+    }
+
+    const spots = getTableSpots(STANDARD_TABLE_DIMENSIONS);
+    for (const [kind, spot] of Object.entries(spots)) {
+      const color = colors.find((ball) => ball.kind === kind)!;
+      expect(color.x).toBeCloseTo(spot.x, 6);
+      expect(color.y).toBeCloseTo(spot.y, 6);
+    }
+    const cue = snap.balls.find((ball) => ball.kind === "cue")!;
+    expect(cue.potted).toBe(true);
+    expect(cue.x).toBeCloseTo(0.737, 6);
+    expect(cue.y).toBeCloseTo(1.05252, 6);
+    expect(session.placeCueBall(cue.x, cue.y)).toBe(true);
+    expect(session.getSnapshot().balls.find((ball) => ball.kind === "cue")!.potted).toBe(false);
   });
 
   it("supports multi-step undo across consecutive shots, restoring exact ball positions, rule state, aim angle, power, and cue tip offset", () => {
@@ -317,6 +338,8 @@ describe("T6 Free Table mode, 5 Rack Presets, Multi-step Undo, and Shot Trail", 
       mode: "rule-break",
       preset: "snooker-escape",
     });
+    expect(fbSession.getSnapshot().phase).toBe("AIMING");
+    expect(fbSession.getSnapshot().cuePlacementArea).toBeNull();
     // Trigger no-hit snooker foul -> enable Free Ball -> nominate yellow -> strike -> switch to free-table -> undo
     fbSession.strike({ angleRad: Math.PI, power: 0.01 });
     const foulSnap = fbSession.runUntilSettled();

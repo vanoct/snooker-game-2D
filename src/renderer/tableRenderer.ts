@@ -2,7 +2,7 @@ import { getTableSpots } from "../core/config";
 import { buildTableGeometry } from "../core/pockets";
 import { createSeededRng } from "../core/prng";
 import { rotateVectorByQuat } from "../core/quat";
-import { ballKindLabelZh, COLOR_LABELS_ZH, COLOR_POINTS } from "../core/rules";
+import { ballKindLabelZh, COLOR_LABELS_ZH, COLOR_POINTS, resolveCuePlacementArea } from "../core/rules";
 import type {
   AimPreview,
   BallKind,
@@ -1377,7 +1377,7 @@ function drawPlacementPreviewBall(
   }
 }
 
-function drawDZonePlacementOverlay(
+function drawCuePlacementOverlay(
   ctx: CanvasRenderingContext2D,
   vp: TableViewport,
   snapshot: TableRenderSnapshot,
@@ -1385,25 +1385,26 @@ function drawDZonePlacementOverlay(
   radiusPx: number,
   cueBallStyle: CueBallStyle,
 ): void {
-  const baulkCenter = worldToCanvas(snapshot.table.baulkLineX, snapshot.table.height * 0.5, vp);
-  const dRadiusPx = snapshot.table.dZoneRadius * vp.scale;
-
-  // 1. Highlight legal D-Zone boundary cleanly so player sees valid area immediately
   ctx.save();
-  ctx.beginPath();
-  ctx.arc(baulkCenter.x, baulkCenter.y, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
-  ctx.closePath();
-  ctx.fillStyle = preview.isValid
-    ? "rgba(74, 222, 128, 0.08)"
-    : "rgba(239, 68, 68, 0.08)";
-  ctx.fill();
-  ctx.strokeStyle = preview.isValid
-    ? "rgba(74, 222, 128, 0.65)"
-    : "rgba(248, 113, 113, 0.72)";
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 4]);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  if (resolveCuePlacementArea(snapshot) === "d-zone") {
+    const baulkCenter = worldToCanvas(snapshot.table.baulkLineX, snapshot.table.height * 0.5, vp);
+    const dRadiusPx = snapshot.table.dZoneRadius * vp.scale;
+
+    ctx.beginPath();
+    ctx.arc(baulkCenter.x, baulkCenter.y, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
+    ctx.closePath();
+    ctx.fillStyle = preview.isValid
+      ? "rgba(74, 222, 128, 0.08)"
+      : "rgba(239, 68, 68, 0.08)";
+    ctx.fill();
+    ctx.strokeStyle = preview.isValid
+      ? "rgba(74, 222, 128, 0.65)"
+      : "rgba(248, 113, 113, 0.72)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
 
   drawPlacementPreviewBall(ctx, vp, snapshot, preview, 0, "cue", radiusPx, cueBallStyle);
   ctx.restore();
@@ -1689,7 +1690,7 @@ export function renderTableFrame(
   }
 
   if (snapshot.phase === "PLACING_CUE_BALL" && ruleVisuals?.placementPreview) {
-    drawDZonePlacementOverlay(
+    drawCuePlacementOverlay(
       ctx,
       vp,
       snapshot,

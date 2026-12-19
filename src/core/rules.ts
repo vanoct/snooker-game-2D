@@ -7,12 +7,15 @@ import type {
   BallPlacementPreview,
   BallState,
   ColorBallKind,
+  CuePlacementArea,
   CuePlacementPreview,
   MatchPhase,
+  MatchSnapshot,
   PendingFoulDecision,
   PhysicsEvent,
   PlayerSeat,
   SessionPhase,
+  SessionSnapshot,
   ShotRuleOutcome,
   SnookersStatus,
   TableDimensions,
@@ -284,9 +287,76 @@ export function evaluateFreeTableBallPlacement(
   return {
     x: clamped.x,
     y: clamped.y,
-    isValid: blockingBallIds.length === 0,
+    isValid: blockingBallIds.length === 0 &&
+      isInsidePlayableBounds(clamped.x, clamped.y, table, geometry, pocketFallPullMargin),
     blockingBallIds,
   };
+}
+
+function isInsidePlayableBounds(
+  x: number,
+  y: number,
+  table: TableDimensions,
+  geometry: TableGeometry,
+  pocketFallPullMargin: number,
+): boolean {
+  const margin = table.ballRadius + 0.001;
+  const tolerance = 1e-9;
+  return x >= margin - tolerance && x <= table.width - margin + tolerance &&
+    y >= margin - tolerance && y <= table.height - margin + tolerance &&
+    geometry.pockets.every((pocket) => Math.hypot(x - pocket.x, y - pocket.y) >=
+      pocket.dropRadius + pocketFallPullMargin + POCKET_PLACEMENT_EXTRA_CLEARANCE_METERS - tolerance) &&
+    geometry.jaws.every((jaw) => Math.hypot(x - jaw.x, y - jaw.y) >= jaw.radius + margin - tolerance);
+}
+
+export function findLegalTablePlacement(
+  ballId: number,
+  preferredX: number,
+  preferredY: number,
+  balls: readonly BallState[],
+  table: TableDimensions,
+  geometry: TableGeometry,
+  pocketFallPullMargin: number = DEFAULT_PHYSICS_CONFIG.pocketFallPullMargin,
+): { readonly x: number; readonly y: number } | null {
+  const margin = table.ballRadius + 0.001;
+  const usableWidth = table.width - 2 * margin;
+  const usableHeight = table.height - 2 * margin;
+  if (!Number.isFinite(usableWidth) || !Number.isFinite(usableHeight) ||
+      usableWidth < 0 || usableHeight < 0) {
+    return null;
+  }
+
+  const preview = (x: number, y: number): BallPlacementPreview =>
+    evaluateFreeTableBallPlacement(ballId, x, y, balls, table, geometry, pocketFallPullMargin);
+  const preferred = preview(preferredX, preferredY);
+  if (preferred.isValid) return { x: preferred.x, y: preferred.y };
+
+  const ringStep = 0.005;
+  const ringCount = 60;
+  const samplesPerRing = 24;
+  for (let ring = 1; ring <= ringCount; ring++) {
+    const radius = ring * ringStep;
+    for (let sample = 0; sample < samplesPerRing; sample++) {
+      const angle = sample * 2 * Math.PI / samplesPerRing;
+      const point = preview(
+        preferred.x + Math.cos(angle) * radius,
+        preferred.y + Math.sin(angle) * radius,
+      );
+      if (point.isValid) return { x: point.x, y: point.y };
+    }
+  }
+
+  const gridStep = Math.max(0.01, table.ballRadius * 0.5);
+  const columns = Math.max(1, Math.ceil(usableWidth / gridStep));
+  const rows = Math.max(1, Math.ceil(usableHeight / gridStep));
+  for (let row = 0; row <= rows; row++) {
+    const y = margin + row / rows * usableHeight;
+    for (let column = 0; column <= columns; column++) {
+      const point = preview(margin + column / columns * usableWidth, y);
+      if (point.isValid) return { x: point.x, y: point.y };
+    }
+  }
+  return null;
 }
 
 export function clampPointToDZone(
@@ -315,6 +385,13 @@ export function clampPointToDZone(
     x: Math.max(table.ballRadius, Math.min(cx, x)),
     y: Math.max(table.ballRadius, Math.min(table.height - table.ballRadius, y)),
   };
+}
+
+export function resolveCuePlacementArea(
+  snapshot: Pick<SessionSnapshot, "phase" | "cuePlacementArea"> | Pick<MatchSnapshot, "phase">,
+): CuePlacementArea | null {
+  if (snapshot.phase !== "PLACING_CUE_BALL") return null;
+  return "cuePlacementArea" in snapshot ? snapshot.cuePlacementArea : "d-zone";
 }
 
 export function evaluateCueBallPlacement(

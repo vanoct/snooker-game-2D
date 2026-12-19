@@ -1,5 +1,6 @@
 import { computeAimPreview as computeTableAimPreview } from "./aimPreview";
 import { DEFAULT_PHYSICS_CONFIG, STANDARD_TABLE_DIMENSIONS } from "./config";
+import { isEscapeDrillId } from "./escapeDrills";
 import { applyCueStrike, stepPhysicsFixed } from "./physics";
 import { buildTableGeometry } from "./pockets";
 import { createBallsFromPlacements, createPresetRack } from "./rack";
@@ -10,6 +11,7 @@ import {
   evaluateFreeTableBallPlacement,
   evaluateShotRules,
   findDefaultDZonePlacement,
+  findLegalTablePlacement,
   isBallLegalOn,
   isColorBall,
   resetBallKinematics,
@@ -123,21 +125,33 @@ export function createPracticeSession(
       ? createBallsFromPlacements(options.initialBalls)
       : createPresetRack(preset, table, physics, seed);
 
-  const shouldStartPlacingCue = (preset: RackPresetId, useCustomInitial: boolean): boolean =>
-    mode === "rule-break" && !useCustomInitial && preset === "standard";
+  const prepareRackStart = (
+    rackBalls: BallState[],
+    preset: RackPresetId,
+    useCustomInitial: boolean,
+  ): { phase: SessionPhase; isFullTableCuePlacement: boolean } => {
+    const isFixedEscapeDrill = isEscapeDrillId(preset);
+    const phase: SessionPhase =
+      mode === "rule-break" && !useCustomInitial && !isFixedEscapeDrill
+        ? "PLACING_CUE_BALL"
+        : "AIMING";
+    if (phase === "PLACING_CUE_BALL") {
+      const cue = rackBalls.find((b) => b.kind === "cue");
+      if (cue) {
+        cue.potted = true;
+      }
+    }
+    return {
+      phase,
+      isFullTableCuePlacement: phase === "PLACING_CUE_BALL" && preset !== "standard",
+    };
+  };
 
   let balls: BallState[] = createInitialBalls(currentSeed, activePreset, Boolean(options.initialBalls));
   let ballOn: BallOn = deriveInitialBallOn(balls);
-  let phase: SessionPhase = shouldStartPlacingCue(activePreset, Boolean(options.initialBalls))
-    ? "PLACING_CUE_BALL"
-    : "AIMING";
-
-  if (phase === "PLACING_CUE_BALL") {
-    const cue = balls.find((b) => b.kind === "cue");
-    if (cue) {
-      cue.potted = true;
-    }
-  }
+  let { phase, isFullTableCuePlacement } = prepareRackStart(
+    balls, activePreset, Boolean(options.initialBalls),
+  );
 
   const buildRuleState = (): RuleState =>
     Object.freeze({
@@ -166,6 +180,9 @@ export function createPracticeSession(
 
   const getSnapshot = (): SessionSnapshot => ({
     phase,
+    cuePlacementArea: phase === "PLACING_CUE_BALL"
+      ? (isFullTableCuePlacement ? "full-table" : "d-zone")
+      : null,
     table,
     physics,
     balls: balls.map(cloneBallSnapshot),
@@ -178,6 +195,11 @@ export function createPracticeSession(
     undoDepth: undoStack.length,
     lastShotTrail,
   });
+
+  const previewCueBallPlacement = (x: number, y: number): CuePlacementPreview =>
+    isFullTableCuePlacement
+      ? evaluateFreeTableBallPlacement(0, x, y, balls, table, geometry, physics.pocketFallPullMargin)
+      : evaluateCueBallPlacement(x, y, balls, table);
 
   const restoreBallsFromSnapshots = (savedBalls: readonly BallSnapshot[]): void => {
     for (const saved of savedBalls) {
@@ -282,17 +304,13 @@ export function createPracticeSession(
     seed: number,
     useCustomInitial: boolean,
   ): SessionSnapshot => {
+    const rackBalls = createInitialBalls(seed, nextPreset, useCustomInitial);
+    const rackStart = prepareRackStart(rackBalls, nextPreset, useCustomInitial);
     activePreset = nextPreset;
     currentSeed = seed;
-    balls = createInitialBalls(currentSeed, activePreset, useCustomInitial);
+    balls = rackBalls;
     ballOn = deriveInitialBallOn(balls);
-    phase = shouldStartPlacingCue(activePreset, useCustomInitial) ? "PLACING_CUE_BALL" : "AIMING";
-    if (phase === "PLACING_CUE_BALL") {
-      const cue = balls.find((b) => b.kind === "cue");
-      if (cue) {
-        cue.potted = true;
-      }
-    }
+    ({ phase, isFullTableCuePlacement } = rackStart);
     shotCount = 0;
     frameScore = options.initialScores?.frameScore ?? 0;
     opponentScore = options.initialScores?.opponentScore ?? 0;
@@ -338,11 +356,21 @@ export function createPracticeSession(
         if (mode === "free-table") {
           const cue = balls.find((b) => b.kind === "cue");
           if (cue && cue.potted) {
-            const defPos = findDefaultDZonePlacement(balls, table);
-            cue.x = defPos.x;
-            cue.y = defPos.y;
-            resetBallKinematics(cue);
-            cue.potted = false;
+            const preferred = isFullTableCuePlacement
+              ? cue
+              : findDefaultDZonePlacement(balls, table);
+            const preview = evaluateFreeTableBallPlacement(
+              cue.id, preferred.x, preferred.y, balls, table, geometry, physics.pocketFallPullMargin,
+            );
+            const position = preview.isValid ? preview : findLegalTablePlacement(
+              cue.id, cue.x, cue.y, balls, table, geometry, physics.pocketFallPullMargin,
+            );
+            if (position) {
+              cue.x = position.x;
+              cue.y = position.y;
+              resetBallKinematics(cue);
+              cue.potted = false;
+            }
           }
           lastOutcome = null;
           phase = "AIMING";
@@ -356,6 +384,7 @@ export function createPracticeSession(
         }
       }
 
+      isFullTableCuePlacement = false;
       refreshCachedRules();
       return getSnapshot();
     },
@@ -365,14 +394,12 @@ export function createPracticeSession(
     computeAimPreview(angleRad: number) {
       return computeTableAimPreview(balls, angleRad, table, geometry);
     },
-    previewCueBallPlacement(x: number, y: number): CuePlacementPreview {
-      return evaluateCueBallPlacement(x, y, balls, table);
-    },
+    previewCueBallPlacement,
     placeCueBall(x: number, y: number): boolean {
       if (phase !== "PLACING_CUE_BALL") {
         return false;
       }
-      const preview = evaluateCueBallPlacement(x, y, balls, table);
+      const preview = previewCueBallPlacement(x, y);
       if (!preview.isValid) {
         return false;
       }
@@ -385,6 +412,7 @@ export function createPracticeSession(
       resetBallKinematics(cueBall);
       cueBall.potted = false;
       phase = "AIMING";
+      isFullTableCuePlacement = false;
       refreshCachedRules();
       return true;
     },
@@ -564,6 +592,7 @@ export function createPracticeSession(
       }
 
       phase = "AIMING";
+      isFullTableCuePlacement = false;
       refreshCachedRules();
 
       return {

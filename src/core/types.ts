@@ -1,3 +1,7 @@
+import type { EscapeDrillId } from "./escapeDrills";
+
+export type { EscapeDrillId } from "./escapeDrills";
+
 export type ColorBallKind = "yellow" | "green" | "brown" | "blue" | "pink" | "black";
 
 export type BallKind = "cue" | "red" | ColorBallKind;
@@ -13,7 +17,7 @@ export type RackPresetId =
   | "snake-clearance"
   | "black-spot-break"
   | "long-pot-screw"
-  | "snooker-escape";
+  | EscapeDrillId;
 
 export type SessionPhase =
   | "PLACING_CUE_BALL"
@@ -228,6 +232,7 @@ export interface BallPlacementPreview {
 }
 
 export type CuePlacementPreview = BallPlacementPreview;
+export type CuePlacementArea = "d-zone" | "full-table";
 
 export interface TrailPoint {
   readonly x: number;
@@ -290,6 +295,7 @@ export interface StrikeInput {
 
 export interface SessionSnapshot {
   readonly phase: SessionPhase;
+  readonly cuePlacementArea: CuePlacementArea | null;
   readonly table: TableDimensions;
   readonly physics: PhysicsConfig;
   readonly balls: readonly BallSnapshot[];

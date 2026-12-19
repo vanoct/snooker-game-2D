@@ -1,6 +1,9 @@
-import { getTableSpots } from "./config";
+import { getTableSpots, STANDARD_TABLE_DIMENSIONS } from "./config";
+import { ESCAPE_DRILL_LABELS_ZH, getEscapeDrillById } from "./escapeDrills";
+import { buildTableGeometry } from "./pockets";
 import { createSeededRng } from "./prng";
 import { IDENTITY_QUAT } from "./quat";
+import { findLegalTablePlacement, PLACEMENT_CLEARANCE_GAP_METERS } from "./rules";
 import type {
   BallKind,
   BallState,
@@ -8,9 +11,11 @@ import type {
   PhysicsConfig,
   RackPresetId,
   TableDimensions,
+  TableSpots,
 } from "./types";
 
 export const RACK_PRESET_LABELS_ZH: Record<RackPresetId, string> = {
+  ...ESCAPE_DRILL_LABELS_ZH,
   standard: "标准开球",
   "snake-clearance": "蛇彩清台",
   "black-spot-break": "黑球围球",
@@ -106,11 +111,14 @@ export function createStandardOpeningRack(
 }
 
 function buildDrillRack(
+  preset: RackPresetId,
   table: TableDimensions,
+  physics: PhysicsConfig,
   cuePos: { readonly x: number; readonly y: number },
   redPositions: readonly { readonly x: number; readonly y: number }[],
+  colorPositions?: Partial<TableSpots>,
 ): BallState[] {
-  const spots = getTableSpots(table);
+  const spots = { ...getTableSpots(table), ...colorPositions };
   const balls: BallState[] = [
     createRestingBall(0, "cue", 0, cuePos.x, cuePos.y),
     createRestingBall(16, "yellow", 2, spots.yellow.x, spots.yellow.y),
@@ -129,7 +137,56 @@ function buildDrillRack(
       balls.push(createPottedBall(id, "red", 1));
     }
   }
+
+  const geometry = buildTableGeometry(table);
+  const placed: BallState[] = [];
+  // Keep the colours at their intended spots first, then fit the reds and finally the cue.
+  for (const ball of [...balls.slice(1), balls[0]]) {
+    if (ball.potted) continue;
+    const position = findLegalTablePlacement(
+      ball.id, ball.x, ball.y, placed, table, geometry, physics.pocketFallPullMargin,
+    );
+    if (!position) throw unplaceablePreset(preset, table);
+    ball.x = position.x;
+    ball.y = position.y;
+    placed.push(ball);
+  }
   return balls;
+}
+
+function unplaceablePreset(preset: RackPresetId, table: TableDimensions): RangeError {
+  return new RangeError(
+    `Cannot place rack "${preset}" on a ${table.width} × ${table.height} m table with ball radius ${table.ballRadius} m.`,
+  );
+}
+
+function createSnakeRedPositions(table: TableDimensions, spots: TableSpots) {
+  const minSpacing = 2 * table.ballRadius + PLACEMENT_CLEARANCE_GAP_METERS;
+  const segments = [
+    { startX: spots.brown.x, endX: spots.blue.x, target: 7 },
+    { startX: spots.blue.x, endX: spots.pink.x, target: 5 },
+    { startX: spots.pink.x, endX: spots.black.x, target: 3 },
+  ].map(({ startX, endX, target }) => {
+    const length = endX - startX;
+    const capacity = Math.max(0, Math.floor(length / minSpacing) - 1);
+    return { startX, length, capacity, count: Math.min(target, capacity) };
+  });
+  let remaining = 15 - segments.reduce((total, segment) => total + segment.count, 0);
+  while (remaining > 0) {
+    const widest = segments.filter((segment) => segment.count < segment.capacity)
+      .sort((a, b) => b.length / (b.count + 1) - a.length / (a.count + 1))[0];
+    if (!widest) throw unplaceablePreset("snake-clearance", table);
+    widest.count++;
+    remaining--;
+  }
+
+  return segments.flatMap(({ startX, length, count }) => {
+    const stepX = length / (count + 1);
+    return Array.from({ length: count }, (_, index) => ({
+      x: startX + stepX * (index + 1),
+      y: table.height * 0.5,
+    }));
+  });
 }
 
 export function createPresetRack(
@@ -146,54 +203,48 @@ export function createPresetRack(
   const spots = getTableSpots(table);
 
   if (preset === "snake-clearance") {
-    // Snooker snake clearance drill: all 15 reds weave in an S-shaped serpentine line across
-    // the table while the 6 colours stay on their standard spots, so the full WPBSA
-    // red-colour rotation, colour respots, and final colour clearance play out naturally.
-    const snakeRedCount = 15;
-    const startX = table.width * 0.28;
-    const endX = table.width * 0.873;
-    const stepX = (endX - startX) / (snakeRedCount - 1);
-    const amplitude = table.height * 0.236;
-    const phase = 0.884;
-    const phaseStep = (1.5 * 2 * Math.PI) / (snakeRedCount - 1);
-    const snakeRedPositions = Array.from({ length: snakeRedCount }, (_, index) => ({
-      x: startX + stepX * index,
-      y: centerY + amplitude * Math.sin(phase + phaseStep * index),
-    }));
     const cuePos = {
       x: table.baulkLineX,
       y: centerY + table.dZoneRadius * 0.56,
     };
-    return buildDrillRack(table, cuePos, snakeRedPositions);
+    return buildDrillRack(preset, table, physics, cuePos, createSnakeRedPositions(table, spots));
   }
+
+  const scaleX = table.width / STANDARD_TABLE_DIMENSIONS.width;
+  const scaleY = table.height / STANDARD_TABLE_DIMENSIONS.height;
 
   if (preset === "black-spot-break") {
     // Black-spot break-building drill: 8 open reds fanned around black & pink spots
-    const cuePos = { x: spots.black.x - 0.34, y: centerY + 0.32 };
-    return buildDrillRack(table, cuePos, [
-      { x: spots.black.x - 0.08, y: centerY - 0.36 },
-      { x: spots.black.x - 0.24, y: centerY - 0.22 },
-      { x: spots.black.x - 0.26, y: centerY + 0.08 },
-      { x: spots.black.x - 0.06, y: centerY + 0.36 },
-      { x: spots.pink.x + 0.16, y: centerY - 0.30 },
-      { x: spots.pink.x + 0.14, y: centerY + 0.28 },
-      { x: spots.pink.x - 0.18, y: centerY - 0.18 },
-      { x: spots.pink.x - 0.18, y: centerY + 0.18 },
+    const offsetFrom = (spot: { readonly x: number; readonly y: number }, dx: number, dy: number) => ({
+      x: spot.x + dx * scaleX,
+      y: spot.y + dy * scaleY,
+    });
+    const cuePos = offsetFrom(spots.black, -0.34, 0.32);
+    return buildDrillRack(preset, table, physics, cuePos, [
+      offsetFrom(spots.black, -0.08, -0.36),
+      offsetFrom(spots.black, -0.24, -0.22),
+      offsetFrom(spots.black, -0.26, 0.08),
+      offsetFrom(spots.black, -0.06, 0.36),
+      offsetFrom(spots.pink, 0.16, -0.30),
+      offsetFrom(spots.pink, 0.14, 0.28),
+      offsetFrom(spots.pink, -0.18, -0.18),
+      offsetFrom(spots.pink, -0.18, 0.18),
     ]);
   }
 
   if (preset === "long-pot-screw") {
     // Long pot & deep screw drill from baulk toward top-end corner pockets
-    const cuePos = { x: table.baulkLineX - 0.04, y: centerY + 0.17 };
-    return buildDrillRack(table, cuePos, [
-      { x: 2.62, y: 0.44 },
-      { x: 2.94, y: 0.32 },
-      { x: 2.84, y: table.height - 0.38 },
-      { x: 3.12, y: table.height - 0.58 },
+    const cuePos = { x: table.baulkLineX - 0.04 * scaleX, y: centerY + 0.17 * scaleY };
+    return buildDrillRack(preset, table, physics, cuePos, [
+      { x: 2.62 * scaleX, y: 0.44 * scaleY },
+      { x: 2.94 * scaleX, y: 0.32 * scaleY },
+      { x: 2.84 * scaleX, y: table.height - 0.38 * scaleY },
+      { x: 3.12 * scaleX, y: table.height - 0.58 * scaleY },
     ]);
   }
 
-  // "snooker-escape": Cue snookered behind Brown & Blue relative to single target Red
-  const cuePos = { x: spots.brown.x - 0.20, y: centerY };
-  return buildDrillRack(table, cuePos, [{ x: 2.42, y: centerY }]);
+  const drill = getEscapeDrillById(preset);
+  if (!drill) throw new Error(`Unknown rack preset: ${preset}`);
+  const { cue, reds, colors } = drill.layout(table);
+  return buildDrillRack(preset, table, physics, cue, reds, colors);
 }

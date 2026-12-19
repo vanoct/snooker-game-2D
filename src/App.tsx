@@ -7,6 +7,7 @@ import { type LocalMatchConfig, MatchSetupModal } from "./components/MatchSetupM
 import { MatchSummaryModal, type OnlineSummaryReadyState } from "./components/MatchSummaryModal";
 import { OnlineLobbyModal } from "./components/OnlineLobbyModal";
 import { computeAimPreview as computeTableAimPreview } from "./core/aimPreview";
+import { ESCAPE_DRILLS, getEscapeDrillById } from "./core/escapeDrills";
 import { createMatchSession } from "./core/matchSession";
 import { buildTableGeometry, type TableGeometry } from "./core/pockets";
 import { createPracticeSession } from "./core/practiceSession";
@@ -21,6 +22,7 @@ import {
   getEligibleFreeBallIds,
   isBallLegalOn,
   isColorBall,
+  resolveCuePlacementArea,
 } from "./core/rules";
 import type {
   AimPreview,
@@ -112,7 +114,6 @@ const RACK_PRESET_ORDER: readonly RackPresetId[] = [
   "snake-clearance",
   "black-spot-break",
   "long-pot-screw",
-  "snooker-escape",
 ];
 
 const DRAG_ACTIVATION_THRESHOLD_PX = 4;
@@ -170,6 +171,10 @@ interface ActiveTurnState {
 
 function buildDefaultPlacementPreview(session: ActiveSession): CuePlacementPreview {
   const snap = session.getSnapshot();
+  if (resolveCuePlacementArea(snap) === "full-table") {
+    const cue = snap.balls.find((b) => b.kind === "cue");
+    if (cue) return session.previewCueBallPlacement(cue.x, cue.y);
+  }
   const defPos = findDefaultDZonePlacement(snap.balls, snap.table);
   return session.previewCueBallPlacement(defPos.x, defPos.y);
 }
@@ -309,6 +314,7 @@ export function App() {
 
   const [appMode, setAppMode] = useState<AppMode>("practice");
   const [phase, setPhase] = useState<SessionPhase>(initialSnapshot.phase);
+  const [cuePlacementArea, setCuePlacementArea] = useState(initialSnapshot.cuePlacementArea);
   const [rules, setRules] = useState<RuleState>(initialSnapshot.rules);
   const [matchPhase, setMatchPhase] = useState<MatchPhase>("PLACING_CUE_BALL");
   const [matchState, setMatchState] = useState<MatchState | null>(null);
@@ -773,6 +779,7 @@ export function App() {
     (session: PracticeSession) => {
       const snap = session.getSnapshot();
       setPhase((prev) => (prev === snap.phase ? prev : snap.phase));
+      setCuePlacementArea((prev) => (prev === snap.cuePlacementArea ? prev : snap.cuePlacementArea));
       setRules((prev) => (prev === snap.rules ? prev : snap.rules));
       setActivePreset((prev) => (prev === snap.activePreset ? prev : snap.activePreset));
       setUndoDepth((prev) => (prev === snap.undoDepth ? prev : snap.undoDepth));
@@ -2118,7 +2125,7 @@ export function App() {
           snapshot = activeSession.step(dt, activeScale);
           frameEvents = snapshot.recentEvents;
 
-          // Synchronously refresh aim preview or D-Zone placement preview on exact transition frame,
+          // Synchronously refresh aim or cue-ball placement preview on exact transition frame,
           // and auto-center cue tip offset & shot power for the next shot once balls settle
           if (prevPhaseRef.current === "SIMULATING" && snapshot.phase !== "SIMULATING") {
             tipOffsetRef.current = { x: 0, y: 0 };
@@ -2891,6 +2898,9 @@ export function App() {
     : undefined;
 
   const activePhase: SessionPhase | MatchPhase = isAnyMatch ? effectiveMatchPhase : phase;
+  const activeEscapeDrill = isAnyMatch
+    ? undefined
+    : getEscapeDrillById(activePreset);
   const activeBallOn = isAnyMatch ? matchState.ballOn : rules.ballOn;
   const activeNominatedColor = isAnyMatch ? matchState.nominatedColor : rules.nominatedColor;
   const activeNominationSource = isAnyMatch ? matchState.nominationSource : rules.nominationSource;
@@ -2983,6 +2993,18 @@ export function App() {
               ? "is-locked"
               : "";
 
+  const cuePlacementText = cuePlacementArea === "full-table"
+    ? {
+        invalid: "位置与台面球重叠（< 2R + 0.5 mm），请移至台面空白处",
+        instruction: "全台摆母球：移动光标选位，单击或按 Enter 确认放置母球",
+        hint: "全台摆母球：移至球台内空白处 · 单击或按 Enter 确认落球",
+      }
+    : {
+        invalid: "位置与台面球重叠（< 2R + 0.5 mm），请移至开球区空白处",
+        instruction: "开球区摆球：移动光标选位，单击或按 Enter 确认放置母球",
+        hint: "开球区（D-Zone）摆球：移动光标自动贴合边线 · 单击或按 Enter 确认落球",
+      };
+
   const stageNotice = (() => {
     if (isAnyMatch) {
       if (
@@ -3064,7 +3086,7 @@ export function App() {
     if (phase === "PLACING_CUE_BALL" && !isPlacementValid) {
       return {
         kind: "foul" as const,
-        text: "位置与台面球重叠（< 2R + 0.5 mm），请移至开球区空白处",
+        text: cuePlacementText.invalid,
       };
     }
     if (phase === "PLACING_CUE_BALL" && rules.isRespottedBlack) {
@@ -3088,7 +3110,7 @@ export function App() {
     if (phase === "PLACING_CUE_BALL") {
       return {
         kind: "info" as const,
-        text: "开球区摆球：移动光标选位，单击或按 Enter 确认放置母球",
+        text: cuePlacementText.instruction,
       };
     }
     return null;
@@ -3139,7 +3161,7 @@ export function App() {
         : phase === "FOUL_DECISION"
           ? "犯规判罚待决策：请在桌面面板选择继续击打、复位重打（Miss）或启用自由球（Free Ball）"
           : phase === "PLACING_CUE_BALL"
-            ? "开球区（D-Zone）摆球：移动光标自动贴合边线 · 单击或按 Enter 确认落球"
+            ? cuePlacementText.hint
             : phase === "SIMULATING"
               ? "按住 Space 键可 3× 无损快进收尾滚动 · U / Ctrl+Z 随时悔杆"
               : awaitingFreeBallNomination
@@ -3236,7 +3258,7 @@ export function App() {
               </>
             ) : (
               <span className="ball-on-pill is-free-table-pill">
-                自由摆球 · {RACK_PRESET_LABELS_ZH[activePreset]}（可拖拽任意球）
+                自由摆球 · {activeEscapeDrill?.label ?? RACK_PRESET_LABELS_ZH[activePreset]}（可拖拽任意球）
               </span>
             )}
 
@@ -3329,9 +3351,9 @@ export function App() {
                 </div>
               </div>
 
-              <div className="toolbar-section">
+              <div className="toolbar-section rack-preset-section">
                 <span className="toolbar-label">阵型</span>
-                <div className="segmented-toggle" role="group" aria-label="摆球阵型">
+                <div className="segmented-toggle rack-preset-toggle" role="group" aria-label="摆球阵型">
                   {RACK_PRESET_ORDER.map((preset) => (
                     <button
                       key={preset}
@@ -3345,6 +3367,48 @@ export function App() {
                       {RACK_PRESET_LABELS_ZH[preset]}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className={`seg-btn ${activeEscapeDrill ? "active" : ""}`}
+                    aria-pressed={Boolean(activeEscapeDrill)}
+                    onClick={(event) => {
+                      event.currentTarget.blur();
+                      handleLoadPreset(activeEscapeDrill?.id ?? "snooker-escape");
+                    }}
+                    title={
+                      rules.mode === "free-table"
+                        ? `加载解球训练球形（可直接击打或自由拖拽调整），可从右侧切换 ${ESCAPE_DRILLS.length} 种经典球形`
+                        : `加载解球训练球形（固定母球直接击打），可从右侧切换 ${ESCAPE_DRILLS.length} 种经典球形`
+                    }
+                  >
+                    {RACK_PRESET_LABELS_ZH["snooker-escape"]}
+                  </button>
+                </div>
+                <div className={`escape-drill-control ${activeEscapeDrill ? "is-active" : ""}`}>
+                  <select
+                    className="escape-drill-select"
+                    aria-label="解球训练球形"
+                    aria-describedby={activeEscapeDrill ? "escape-drill-hint" : undefined}
+                    value={activeEscapeDrill?.id ?? ""}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    onChange={(event) => {
+                      const drill = getEscapeDrillById(event.currentTarget.value);
+                      if (drill) {
+                        event.currentTarget.blur();
+                        handleLoadPreset(drill.id);
+                      }
+                    }}
+                  >
+                    <option value="" disabled>选择解球球形</option>
+                    {ESCAPE_DRILLS.map((drill) => (
+                      <option key={drill.id} value={drill.id}>{drill.label}</option>
+                    ))}
+                  </select>
+                  {activeEscapeDrill && (
+                    <span id="escape-drill-hint" className="escape-drill-hint" aria-live="polite">
+                      {activeEscapeDrill.hint}
+                    </span>
+                  )}
                 </div>
               </div>
             </>
@@ -3719,7 +3783,16 @@ export function App() {
       </main>
 
       <footer className="bottom-dock">
-        <span className="hint">{bottomHint}</span>
+        {activeEscapeDrill && !isToolbarOpen ? (
+          <div className="practice-hints">
+            <span className="hint escape-drill-footer-hint" title={activeEscapeDrill.hint}>
+              {activeEscapeDrill.label} · {activeEscapeDrill.hint}
+            </span>
+            <span className="hint">{bottomHint}</span>
+          </div>
+        ) : (
+          <span className="hint">{bottomHint}</span>
+        )}
 
         <div className="hud-right-controls">
           <div className={`power-panel ${isAngleLocked && canActInOnlineTurn ? "active" : ""}`}>
