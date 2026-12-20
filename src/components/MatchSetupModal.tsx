@@ -1,12 +1,12 @@
 import { useState } from "react";
 import type { MatchBestOf, MatchOpeningChoice } from "../core/types";
-import type { GuidelineLevel } from "../renderer/tableRenderer";
+import type { MatchGuidelineLevel } from "../renderer/tableRenderer";
 
 export interface LocalMatchConfig {
   readonly playerNames: readonly [string, string];
   readonly bestOf: MatchBestOf;
   readonly openingChoice: MatchOpeningChoice;
-  readonly guidelineLevel: GuidelineLevel;
+  readonly guidelineLevel: MatchGuidelineLevel;
 }
 
 interface MatchSetupModalProps {
@@ -21,7 +21,7 @@ const BEST_OF_OPTIONS: readonly { readonly value: MatchBestOf; readonly label: s
   { value: 5, label: "五局三胜 (BO5)" },
 ];
 
-const GUIDELINE_TIER_OPTIONS: readonly { readonly value: GuidelineLevel; readonly label: string }[] = [
+const GUIDELINE_TIER_OPTIONS: readonly { readonly value: MatchGuidelineLevel; readonly label: string }[] = [
   { value: "practice", label: "练习" },
   { value: "standard", label: "标准（推荐）" },
   { value: "hardcore", label: "硬核" },
@@ -34,7 +34,7 @@ export function MatchSetupModal({ initialConfig, onCancel, onStart }: MatchSetup
   const [openingChoice, setOpeningChoice] = useState<MatchOpeningChoice>(
     initialConfig.openingChoice,
   );
-  const [guidelineLevel, setGuidelineLevel] = useState<GuidelineLevel>(
+  const [guidelineLevel, setGuidelineLevel] = useState<MatchGuidelineLevel>(
     initialConfig.guidelineLevel,
   );
 

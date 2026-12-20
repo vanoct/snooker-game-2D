@@ -1,11 +1,13 @@
 import { useEffect, useRef } from "react";
 import { clampCueTipOffset } from "../core/physics";
+import type { StunGuideRecommendation } from "../core/stunGuide";
 import type { CueTipOffset } from "../core/types";
 
 interface CueTipControlProps {
   readonly offset: CueTipOffset;
   readonly maxTipOffsetRatio: number;
   readonly disabled: boolean;
+  readonly stunGuide?: StunGuideRecommendation | null;
   readonly onChange: (next: CueTipOffset) => void;
 }
 
@@ -29,10 +31,39 @@ function formatAxisPercent(value: number): string {
   return pct > 0 ? `+${pct}%` : `${pct}%`;
 }
 
+function resolveStunBarView(
+  stunGuide: StunGuideRecommendation,
+  isStunAligned: boolean,
+): { readonly text: string; readonly modifierClass: string } {
+  if (stunGuide.status === "reachable") {
+    const modifierClass = isStunAligned ? "is-aligned" : "";
+    if (Math.abs(stunGuide.tipY) < 0.005) {
+      return {
+        text: isStunAligned ? "定杆已对齐 平击" : "定杆：平击",
+        modifierClass,
+      };
+    }
+    const screwPct = Math.round(Math.abs(stunGuide.tipY) * 100);
+    return {
+      text: isStunAligned ? `定杆已对齐 ${screwPct}%` : `定杆：低杆 ${screwPct}%`,
+      modifierClass,
+    };
+  }
+  if (stunGuide.status === "insufficient-power") {
+    if (stunGuide.minPowerForStun !== null) {
+      const minPct = Math.max(1, Math.min(100, Math.ceil(stunGuide.minPowerForStun * 100)));
+      return { text: `定杆需 ≥ ${minPct}% 力`, modifierClass: "is-warn" };
+    }
+    return { text: "超出满力定杆距离", modifierClass: "is-warn" };
+  }
+  return { text: "定杆参考：未瞄准球", modifierClass: "is-idle" };
+}
+
 export function CueTipControl({
   offset,
   maxTipOffsetRatio,
   disabled,
+  stunGuide = null,
   onChange,
 }: CueTipControlProps) {
   const safeRingRadius = DIAL_RADIUS * maxTipOffsetRatio;
@@ -120,6 +151,18 @@ export function CueTipControl({
   const markerLeft = DIAL_RADIUS + offset.x * safeRingRadius;
   const markerTop = DIAL_RADIUS - offset.y * safeRingRadius;
   const isCentered = Math.hypot(offset.x, offset.y) < 0.04;
+  const reachableStun = stunGuide?.status === "reachable" ? stunGuide : null;
+  const stunTop = reachableStun ? DIAL_RADIUS - reachableStun.tipY * safeRingRadius : 0;
+  const stunLineWidth = reachableStun
+    ? 2 * safeRingRadius * Math.sqrt(Math.max(0, 1 - reachableStun.tipY * reachableStun.tipY))
+    : 0;
+  const isStunAligned = reachableStun !== null && Math.abs(offset.y - reachableStun.tipY) <= 0.03;
+  const isStunBtnDisabled =
+    disabled ||
+    (reachableStun !== null &&
+      Math.abs(offset.y - reachableStun.tipY) <= 0.01 &&
+      Math.abs(offset.x) <= 0.01);
+  const stunBarView = stunGuide ? resolveStunBarView(stunGuide, isStunAligned) : null;
 
   return (
     <div className="cue-tip-panel" aria-label="母球击球点控制">
@@ -155,6 +198,26 @@ export function CueTipControl({
         />
         <div className="cue-tip-crosshair-h" />
         <div className="cue-tip-crosshair-v" />
+        {reachableStun && (
+          <>
+            {stunLineWidth >= 6 && (
+              <div
+                className={`cue-tip-stun-line ${isStunAligned ? "is-aligned" : ""}`}
+                style={{
+                  top: `${stunTop}px`,
+                  width: `${stunLineWidth}px`,
+                }}
+              />
+            )}
+            <div
+              className={`cue-tip-stun-marker ${isStunAligned ? "is-aligned" : ""}`}
+              style={{
+                left: `${DIAL_RADIUS}px`,
+                top: `${stunTop}px`,
+              }}
+            />
+          </>
+        )}
         <div
           className="cue-tip-marker"
           style={{
@@ -177,6 +240,28 @@ export function CueTipControl({
           回中
         </button>
       </div>
+
+      {stunBarView !== null && (
+        <div className={`cue-tip-stun-bar ${stunBarView.modifierClass}`}>
+          <span className="cue-tip-stun-text" title={stunBarView.text}>
+            {stunBarView.text}
+          </span>
+          {reachableStun && (
+            <button
+              type="button"
+              className="cue-tip-stun-btn"
+              disabled={isStunBtnDisabled}
+              onClick={(event) => {
+                event.currentTarget.blur();
+                onChange(clampCueTipOffset({ x: 0, y: reachableStun.tipY }));
+              }}
+              title="将击球点一键对齐到定杆参考深度（不加左右塞）"
+            >
+              对齐
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

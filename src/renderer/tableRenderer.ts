@@ -9,6 +9,7 @@ import type {
   BallSnapshot,
   ColorBallKind,
   CuePlacementPreview,
+  CuePostImpactTrail,
   MatchSnapshot,
   PocketId,
   SessionSnapshot,
@@ -20,7 +21,8 @@ import { applyCameraTransform, type CameraState } from "./camera";
 import { type TableViewport, worldToCanvas } from "./tableLayout";
 
 export type CueBallStyle = "classic" | "pro-cup";
-export type GuidelineLevel = "practice" | "standard" | "hardcore";
+export type GuidelineLevel = "beginner" | "practice" | "standard" | "hardcore";
+export type MatchGuidelineLevel = Exclude<GuidelineLevel, "beginner">;
 
 export interface CushionImpactVisual {
   readonly ballId: number;
@@ -40,6 +42,7 @@ export interface AimVisualState {
   readonly isLocked: boolean;
   readonly guidelineLevel: GuidelineLevel;
   readonly preview: AimPreview | null;
+  readonly postImpactCueTrail?: CuePostImpactTrail | null;
   readonly hidden?: boolean;
 }
 
@@ -897,10 +900,154 @@ const POCKET_LABELS: Record<PocketId, string> = {
   "bottom-right": "右下底袋",
 };
 
+function hasFullObjectGuideline(level: GuidelineLevel): boolean {
+  return level === "beginner" || level === "practice";
+}
+
+function drawPostImpactCueTrail(
+  ctx: CanvasRenderingContext2D,
+  vp: TableViewport,
+  trail: CuePostImpactTrail,
+  radiusPx: number,
+  invZoom: number,
+  ballRadiusMeters: number,
+): void {
+  if (trail.points.length === 0) {
+    return;
+  }
+
+  const canvasPts = trail.points.map((pt) => worldToCanvas(pt.x, pt.y, vp));
+  const cumLen: number[] = [0];
+  let totalArcLen = 0;
+  for (let i = 1; i < canvasPts.length; i++) {
+    const segLen = Math.hypot(
+      canvasPts[i].x - canvasPts[i - 1].x,
+      canvasPts[i].y - canvasPts[i - 1].y,
+    );
+    totalArcLen += segLen;
+    cumLen.push(totalArcLen);
+  }
+
+  const isTruncated =
+    trail.endReason === "cushion-limit" ||
+    trail.endReason === "distance-limit" ||
+    trail.endReason === "step-limit";
+
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  if (canvasPts.length >= 2 && totalArcLen > 1e-6) {
+    if (isTruncated) {
+      // Truncated preview: fade under-glow and main curve synchronously along arc length
+      const computeFade = (i: number): number => {
+        const midRatio = (cumLen[i] + cumLen[i + 1]) * 0.5 / totalArcLen;
+        return midRatio <= 0.55 ? 1 : 1 - ((midRatio - 0.55) / 0.45) * (1 - 0.1 / 0.86);
+      };
+
+      ctx.lineWidth = 4.6 * invZoom;
+      for (let i = 0; i < canvasPts.length - 1; i++) {
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(0.22 * computeFade(i)).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(canvasPts[i].x, canvasPts[i].y);
+        ctx.lineTo(canvasPts[i + 1].x, canvasPts[i + 1].y);
+        ctx.stroke();
+      }
+
+      ctx.lineWidth = 2.0 * invZoom;
+      for (let i = 0; i < canvasPts.length - 1; i++) {
+        ctx.strokeStyle = `rgba(125, 211, 252, ${(0.86 * computeFade(i)).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(canvasPts[i].x, canvasPts[i].y);
+        ctx.lineTo(canvasPts[i + 1].x, canvasPts[i + 1].y);
+        ctx.stroke();
+      }
+    } else {
+      // Soft sky-cyan under-glow for readability over the green baize
+      ctx.beginPath();
+      ctx.moveTo(canvasPts[0].x, canvasPts[0].y);
+      for (let i = 1; i < canvasPts.length; i++) {
+        ctx.lineTo(canvasPts[i].x, canvasPts[i].y);
+      }
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.22)";
+      ctx.lineWidth = 4.6 * invZoom;
+      ctx.stroke();
+
+      // Arc-length fading main trajectory curve
+      ctx.lineWidth = 2.0 * invZoom;
+      for (let i = 0; i < canvasPts.length - 1; i++) {
+        const midRatio = (cumLen[i] + cumLen[i + 1]) * 0.5 / totalArcLen;
+        const alpha = 0.9 - midRatio * (0.9 - 0.58);
+        ctx.strokeStyle = `rgba(125, 211, 252, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(canvasPts[i].x, canvasPts[i].y);
+        ctx.lineTo(canvasPts[i + 1].x, canvasPts[i + 1].y);
+        ctx.stroke();
+      }
+    }
+  }
+
+  const endPt = canvasPts[canvasPts.length - 1];
+  if (trail.endReason === "settled") {
+    if (trail.totalLengthMeters < ballRadiusMeters * 0.6) {
+      // In-place stun stop: compact cyan inner ring + center dot
+      ctx.beginPath();
+      ctx.arc(endPt.x, endPt.y, radiusPx * 0.62, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.94)";
+      ctx.lineWidth = 1.9 * invZoom;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(endPt.x, endPt.y, Math.max(1.5, 2.4 * invZoom), 0, Math.PI * 2);
+      ctx.fillStyle = "#e0f2fe";
+      ctx.fill();
+    } else {
+      // Normal settled cue-ball rest position: ball-sized dashed outline + center dot
+      ctx.beginPath();
+      ctx.arc(endPt.x, endPt.y, radiusPx, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(56, 189, 248, 0.1)";
+      ctx.fill();
+      ctx.setLineDash([3.5 * invZoom, 2.5 * invZoom]);
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.88)";
+      ctx.lineWidth = 1.55 * invZoom;
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(endPt.x, endPt.y, Math.max(1.5, 2.2 * invZoom), 0, Math.PI * 2);
+      ctx.fillStyle = "#e0f2fe";
+      ctx.fill();
+    }
+  } else if (trail.endReason === "potted") {
+    // Scratch warning ring + small × marker
+    ctx.beginPath();
+    ctx.arc(endPt.x, endPt.y, radiusPx * 0.78, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(248, 113, 113, 0.14)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(248, 113, 113, 0.95)";
+    ctx.lineWidth = 1.9 * invZoom;
+    ctx.stroke();
+
+    const half = radiusPx * 0.34;
+    ctx.beginPath();
+    ctx.moveTo(endPt.x - half, endPt.y - half);
+    ctx.lineTo(endPt.x + half, endPt.y + half);
+    ctx.moveTo(endPt.x + half, endPt.y - half);
+    ctx.lineTo(endPt.x - half, endPt.y + half);
+    ctx.strokeStyle = "#fecaca";
+    ctx.lineWidth = 1.7 * invZoom;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 function drawGuidelines(
   ctx: CanvasRenderingContext2D,
   cueBall: BallSnapshot,
   radiusPx: number,
+  ballRadiusMeters: number,
   vp: TableViewport,
   aim: AimVisualState,
   zoom: number,
@@ -957,8 +1104,8 @@ function drawGuidelines(
   ctx.arc(ghost.x, ghost.y, Math.max(1.5, 2.2 * invZoom), 0, Math.PI * 2);
   ctx.fill();
 
-  // 3. Practice tier extras: object ball separation path + cue 90-deg tangent (or cushion reflection)
-  if (aim.guidelineLevel === "practice") {
+  // 3. Beginner / Practice tier extras: object ball separation path + post-impact trail or cue 90-deg tangent (or cushion reflection)
+  if (hasFullObjectGuideline(aim.guidelineLevel)) {
     if (preview.hit.kind === "ball") {
       const objStart = worldToCanvas(preview.hit.ballX, preview.hit.ballY, vp);
       const objEnd = worldToCanvas(preview.hit.objectEndX, preview.hit.objectEndY, vp);
@@ -975,21 +1122,35 @@ function drawGuidelines(
       ctx.lineTo(objEnd.x, objEnd.y);
       ctx.stroke();
 
-      // Cue ball tangent line (suppress on near-dead-straight hits where cue stops cleanly)
-      const alignment = Math.abs(dirX * preview.hit.objectDirX + dirY * preview.hit.objectDirY);
-      if (alignment < 0.996) {
-        const tanEnd = worldToCanvas(
-          preview.ghostX + preview.hit.cueTangentDirX * CUE_TANGENT_LINE_METERS,
-          preview.ghostY + preview.hit.cueTangentDirY * CUE_TANGENT_LINE_METERS,
-          vp,
-        );
-        ctx.strokeStyle = "rgba(125, 211, 252, 0.8)";
-        ctx.lineWidth = 1.4 * invZoom;
-        ctx.setLineDash([4 * invZoom, 4 * invZoom]);
-        ctx.beginPath();
-        ctx.moveTo(ghost.x, ghost.y);
-        ctx.lineTo(tanEnd.x, tanEnd.y);
-        ctx.stroke();
+      if (aim.guidelineLevel === "beginner") {
+        // Beginner tier replaces the ideal 90-deg tangent with real 2.5D post-impact cue trajectory
+        if (aim.postImpactCueTrail) {
+          drawPostImpactCueTrail(
+            ctx,
+            vp,
+            aim.postImpactCueTrail,
+            radiusPx,
+            invZoom,
+            ballRadiusMeters,
+          );
+        }
+      } else {
+        // Practice tier cue ball tangent line (suppress on near-dead-straight hits where cue stops cleanly)
+        const alignment = Math.abs(dirX * preview.hit.objectDirX + dirY * preview.hit.objectDirY);
+        if (alignment < 0.996) {
+          const tanEnd = worldToCanvas(
+            preview.ghostX + preview.hit.cueTangentDirX * CUE_TANGENT_LINE_METERS,
+            preview.ghostY + preview.hit.cueTangentDirY * CUE_TANGENT_LINE_METERS,
+            vp,
+          );
+          ctx.strokeStyle = "rgba(125, 211, 252, 0.8)";
+          ctx.lineWidth = 1.4 * invZoom;
+          ctx.setLineDash([4 * invZoom, 4 * invZoom]);
+          ctx.beginPath();
+          ctx.moveTo(ghost.x, ghost.y);
+          ctx.lineTo(tanEnd.x, tanEnd.y);
+          ctx.stroke();
+        }
       }
     } else if (preview.hit.kind === "cushion") {
       // Geometric cushion reflection guide precomputed by core aim preview
@@ -1015,11 +1176,12 @@ function drawCueAndAim(
   ctx: CanvasRenderingContext2D,
   cueBall: BallSnapshot,
   radiusPx: number,
+  ballRadiusMeters: number,
   vp: TableViewport,
   aim: AimVisualState,
   zoom: number,
 ): void {
-  drawGuidelines(ctx, cueBall, radiusPx, vp, aim, zoom);
+  drawGuidelines(ctx, cueBall, radiusPx, ballRadiusMeters, vp, aim, zoom);
 
   const origin = worldToCanvas(cueBall.x, cueBall.y, vp);
   const visualPower = aim.isLocked ? aim.power : 0;
@@ -1219,8 +1381,8 @@ function drawPocketLoupeInset(
     drawBall(ctx, ball, radiusPx, vp, cueBallStyle);
   }
 
-  // In practice mode, render the incoming object-ball guideline + destination ball outline at the pocket jaws
-  if (aim.guidelineLevel === "practice") {
+  // In beginner/practice modes, render the incoming object-ball guideline + destination ball outline at the pocket jaws
+  if (hasFullObjectGuideline(aim.guidelineLevel)) {
     const invZoom = 1 / POCKET_LOUPE_ZOOM;
     const objStart = worldToCanvas(hit.ballX, hit.ballY, vp);
     const objEnd = worldToCanvas(hit.objectEndX, hit.objectEndY, vp);
@@ -1282,11 +1444,11 @@ function drawPocketLoupeInset(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const statusText =
-    aim.guidelineLevel === "practice"
+    hasFullObjectGuideline(aim.guidelineLevel)
       ? `${POCKET_LABELS[pocket.id]} · ${pocket.alignedToPot ? "线路入袋" : "偏离袋口"}`
       : `${POCKET_LABELS[pocket.id]} · ${POCKET_LOUPE_ZOOM.toFixed(1)}×`;
   ctx.fillStyle =
-    aim.guidelineLevel === "practice"
+    hasFullObjectGuideline(aim.guidelineLevel)
       ? pocket.alignedToPot
         ? "#86efac"
         : "#fde047"
@@ -1299,7 +1461,7 @@ function drawPocketLoupeInset(
   ctx.save();
   drawRoundedRectPath(ctx, boxX, boxY, size, size, cornerR);
   ctx.strokeStyle =
-    aim.guidelineLevel === "practice" && pocket.alignedToPot
+    hasFullObjectGuideline(aim.guidelineLevel) && pocket.alignedToPot
       ? "rgba(74, 222, 128, 0.8)"
       : "rgba(250, 204, 21, 0.72)";
   ctx.lineWidth = 2;
@@ -1740,7 +1902,7 @@ export function renderTableFrame(
   if (snapshot.phase === "AIMING" && !awaitingFreeBallNomination && !isDraggingBall && !aim.hidden) {
     const cueBall = snapshot.balls.find((b) => b.kind === "cue" && !b.potted);
     if (cueBall) {
-      drawCueAndAim(ctx, cueBall, radiusPx, vp, aim, camera?.zoom ?? 1);
+      drawCueAndAim(ctx, cueBall, radiusPx, snapshot.table.ballRadius, vp, aim, camera?.zoom ?? 1);
     }
   }
   ctx.restore();

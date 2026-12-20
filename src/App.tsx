@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSnookerSoundEngine, type SnookerSoundEngine } from "./audio/soundEngine";
 import { CueTipControl } from "./components/CueTipControl";
 import { MatchScoreBar, type OnlineMatchBarMeta } from "./components/MatchScoreBar";
@@ -7,11 +7,16 @@ import { type LocalMatchConfig, MatchSetupModal } from "./components/MatchSetupM
 import { MatchSummaryModal, type OnlineSummaryReadyState } from "./components/MatchSummaryModal";
 import { OnlineLobbyModal } from "./components/OnlineLobbyModal";
 import { computeAimPreview as computeTableAimPreview } from "./core/aimPreview";
+import { computeCuePostImpactTrail } from "./core/cueTrajectoryPreview";
 import { ESCAPE_DRILLS, getEscapeDrillById } from "./core/escapeDrills";
 import { createMatchSession } from "./core/matchSession";
 import { buildTableGeometry, type TableGeometry } from "./core/pockets";
 import { createPracticeSession } from "./core/practiceSession";
 import { RACK_PRESET_LABELS_ZH } from "./core/rack";
+import {
+  computeStunTipRecommendation,
+  type StunGuideRecommendation,
+} from "./core/stunGuide";
 import {
   ballKindLabelZh,
   ballOnBasePoints,
@@ -31,6 +36,7 @@ import type {
   BallSnapshot,
   ColorBallKind,
   CuePlacementPreview,
+  CuePostImpactTrail,
   CueTipOffset,
   FoulDecisionAction,
   MatchFoulDecisionAction,
@@ -39,6 +45,7 @@ import type {
   MatchSnapshot,
   MatchState,
   NominationSource,
+  PhysicsConfig,
   PhysicsEvent,
   PlayerSeat,
   PracticeMode,
@@ -79,6 +86,7 @@ import {
   createStaticTableCanvas,
   type FreeTableDragVisual,
   type GuidelineLevel,
+  type MatchGuidelineLevel,
   renderTableFrame,
   type RuleVisualState,
 } from "./renderer/tableRenderer";
@@ -93,6 +101,7 @@ const FINE_TUNE_STEP_RAD = (0.02 * Math.PI) / 180;
 const SHIFT_PIXELS_PER_FINE_STEP = 3;
 const FAST_FORWARD_SCALE = 3;
 const ONLINE_SYNC_THROTTLE_MS = 60;
+const STUN_DISTANCE_EPSILON_METERS = 0.002;
 
 const HIDDEN_AIM_STATE: AimVisualState = {
   angleRad: 0,
@@ -103,7 +112,18 @@ const HIDDEN_AIM_STATE: AimVisualState = {
   hidden: true,
 };
 
-const GUIDELINE_OPTIONS: readonly { readonly value: GuidelineLevel; readonly label: string }[] = [
+type GuidelineOption = { readonly value: GuidelineLevel; readonly label: string };
+
+const PRACTICE_GUIDELINE_OPTIONS: readonly GuidelineOption[] = [
+  { value: "beginner", label: "新手" },
+  { value: "practice", label: "练习" },
+  { value: "standard", label: "标准" },
+  { value: "hardcore", label: "硬核" },
+];
+
+const MATCH_GUIDELINE_OPTIONS: readonly (GuidelineOption & {
+  readonly value: MatchGuidelineLevel;
+})[] = [
   { value: "practice", label: "练习" },
   { value: "standard", label: "标准" },
   { value: "hardcore", label: "硬核" },
@@ -222,6 +242,17 @@ interface ActiveDragState {
   preview: CuePlacementPreview;
 }
 
+interface BeginnerTrailCache {
+  readonly table: TableDimensions;
+  readonly physics: PhysicsConfig;
+  readonly angleRad: number;
+  readonly power: number;
+  readonly tipX: number;
+  readonly tipY: number;
+  readonly onTableBallData: readonly number[];
+  readonly trail: CuePostImpactTrail | null;
+}
+
 function resolveHighlightedColor(
   state: {
     readonly ballOn: BallOn;
@@ -291,6 +322,7 @@ export function App() {
   const pendingPlacementSyncRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const pendingInviteRoomCodeRef = useRef<string>("");
   const cachedGeometryRef = useRef<{ table: TableDimensions; geometry: TableGeometry } | null>(null);
+  const beginnerTrailCacheRef = useRef<BeginnerTrailCache | null>(null);
 
   const appModeRef = useRef<AppMode>("practice");
   const practiceGuidelineRef = useRef<GuidelineLevel>("practice");
@@ -346,6 +378,10 @@ export function App() {
   const [powerRatio, setPowerRatio] = useState<number>(DEFAULT_POWER_RATIO);
   const [aimAngleDegText, setAimAngleDegText] = useState<string>(formatDegrees(0));
   const [tipOffset, setTipOffset] = useState<CueTipOffset>({ x: 0, y: 0 });
+  const [stunTargetDistance, setStunTargetDistance] = useState<number | null>(() => {
+    const preview = aimRef.current.preview;
+    return preview && preview.hit.kind === "ball" ? preview.travelDistance : null;
+  });
   const [cueBallStyle, setCueBallStyle] = useState<CueBallStyle>("classic");
   const [guidelineLevel, setGuidelineLevel] = useState<GuidelineLevel>("practice");
   const [showShotTrail, setShowShotTrail] = useState<boolean>(true);
@@ -676,6 +712,28 @@ export function App() {
     setAutoLockedColor((prev) => (prev === nextAuto ? prev : nextAuto));
   }, [readActiveTurnState]);
 
+  const syncStunTargetDistanceFromAim = useCallback(() => {
+    if (appModeRef.current !== "practice") {
+      setStunTargetDistance((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const preview = aimRef.current.preview;
+    const nextDistance = preview && preview.hit.kind === "ball" ? preview.travelDistance : null;
+    setStunTargetDistance((prev) => {
+      if (prev === nextDistance) {
+        return prev;
+      }
+      if (
+        prev !== null &&
+        nextDistance !== null &&
+        Math.abs(prev - nextDistance) < STUN_DISTANCE_EPSILON_METERS
+      ) {
+        return prev;
+      }
+      return nextDistance;
+    });
+  }, []);
+
   const updateAimAngle = useCallback(
     (nextAngleRad: number) => {
       const active = readActiveTurnState();
@@ -690,9 +748,16 @@ export function App() {
       };
       setAimAngleDegText(formatDegrees(nextAngleRad));
       syncAutoLockedColorFromActive();
+      syncStunTargetDistanceFromAim();
       emitOnlineAimSync(false);
     },
-    [computeAimPreviewForActive, emitOnlineAimSync, readActiveTurnState, syncAutoLockedColorFromActive],
+    [
+      computeAimPreviewForActive,
+      emitOnlineAimSync,
+      readActiveTurnState,
+      syncAutoLockedColorFromActive,
+      syncStunTargetDistanceFromAim,
+    ],
   );
 
   const nudgeAimAngle = useCallback(
@@ -722,11 +787,16 @@ export function App() {
   }, [emitOnlineAimSync]);
 
   const handleGuidelineChange = useCallback((level: GuidelineLevel) => {
-    setGuidelineLevel(level);
+    const safeLevel: GuidelineLevel =
+      appModeRef.current !== "practice" && level === "beginner" ? "practice" : level;
+    setGuidelineLevel(safeLevel);
     aimRef.current = {
       ...aimRef.current,
-      guidelineLevel: level,
+      guidelineLevel: safeLevel,
     };
+    if (safeLevel !== "beginner") {
+      beginnerTrailCacheRef.current = null;
+    }
   }, []);
 
   const syncFreeBallOptions = useCallback(
@@ -764,8 +834,9 @@ export function App() {
       setPottedTrayItems((prev) => (prev.length === 0 ? prev : []));
       syncFreeBallOptions(snap.balls, snap.match.ballOn, snap.match.isFreeBallActive);
       syncAutoLockedColorFromActive();
+      syncStunTargetDistanceFromAim();
     },
-    [syncAutoLockedColorFromActive, syncFreeBallOptions],
+    [syncAutoLockedColorFromActive, syncFreeBallOptions, syncStunTargetDistanceFromAim],
   );
 
   const syncMatchUiFromSnapshot = useCallback(
@@ -832,8 +903,9 @@ export function App() {
         snap.rules.mode === "rule-break" && snap.rules.isFreeBallActive,
       );
       syncAutoLockedColorFromActive();
+      syncStunTargetDistanceFromAim();
     },
-    [syncAutoLockedColorFromActive, syncFreeBallOptions],
+    [syncAutoLockedColorFromActive, syncFreeBallOptions, syncStunTargetDistanceFromAim],
   );
 
   const syncActiveSessionUi = useCallback(() => {
@@ -1205,9 +1277,9 @@ export function App() {
     clearTurnToast();
     clearDragState();
     setIsAngleLocked(false);
-    handleGuidelineChange(practiceGuidelineRef.current);
     appModeRef.current = "practice";
     setAppMode("practice");
+    handleGuidelineChange(practiceGuidelineRef.current);
     matchSessionRef.current = null;
     prevMatchSeatRef.current = null;
     setMatchState(null);
@@ -1978,8 +2050,10 @@ export function App() {
       }
 
       if (lower === "g" && !event.repeat && appModeRef.current !== "online-match") {
-        const idx = GUIDELINE_OPTIONS.findIndex((o) => o.value === aimRef.current.guidelineLevel);
-        const next = GUIDELINE_OPTIONS[(idx + 1) % GUIDELINE_OPTIONS.length];
+        const options: readonly GuidelineOption[] =
+          appModeRef.current === "practice" ? PRACTICE_GUIDELINE_OPTIONS : MATCH_GUIDELINE_OPTIONS;
+        const idx = options.findIndex((o) => o.value === aimRef.current.guidelineLevel);
+        const next = options[(idx + 1) % options.length];
         handleGuidelineChange(next.value);
       }
     };
@@ -2055,6 +2129,91 @@ export function App() {
 
     let rafId = 0;
     let lastTimestamp = performance.now();
+
+    const resolveBeginnerPostImpactTrail = (
+      snap: SessionSnapshot | MatchSnapshot,
+      aimState: AimVisualState,
+      awaitingFreeBallNow: boolean,
+      isDraggingNow: boolean,
+    ): CuePostImpactTrail | null => {
+      if (
+        appModeRef.current !== "practice" ||
+        aimState.guidelineLevel !== "beginner" ||
+        snap.phase !== "AIMING" ||
+        awaitingFreeBallNow ||
+        isDraggingNow ||
+        aimState.hidden ||
+        aimState.preview?.hit.kind !== "ball"
+      ) {
+        beginnerTrailCacheRef.current = null;
+        return null;
+      }
+
+      const tip = tipOffsetRef.current;
+      const cached = beginnerTrailCacheRef.current;
+      if (
+        cached &&
+        cached.table === snap.table &&
+        cached.physics === snap.physics &&
+        cached.angleRad === aimState.angleRad &&
+        cached.power === aimState.power &&
+        cached.tipX === tip.x &&
+        cached.tipY === tip.y
+      ) {
+        let match = true;
+        let idx = 0;
+        for (const ball of snap.balls) {
+          if (ball.potted) {
+            continue;
+          }
+          if (
+            idx + 2 >= cached.onTableBallData.length ||
+            cached.onTableBallData[idx] !== ball.id ||
+            cached.onTableBallData[idx + 1] !== ball.x ||
+            cached.onTableBallData[idx + 2] !== ball.y
+          ) {
+            match = false;
+            break;
+          }
+          idx += 3;
+        }
+        if (match && idx === cached.onTableBallData.length) {
+          return cached.trail;
+        }
+      }
+
+      const onTableBallData: number[] = [];
+      for (const ball of snap.balls) {
+        if (!ball.potted) {
+          onTableBallData.push(ball.id, ball.x, ball.y);
+        }
+      }
+
+      const trail = computeCuePostImpactTrail(
+        snap.balls,
+        {
+          angleRad: aimState.angleRad,
+          power: aimState.power,
+          tipOffset: tip,
+        },
+        snap.table,
+        getTableGeometry(snap.table),
+        snap.physics,
+      );
+
+      beginnerTrailCacheRef.current = {
+        table: snap.table,
+        physics: snap.physics,
+        angleRad: aimState.angleRad,
+        power: aimState.power,
+        tipX: tip.x,
+        tipY: tip.y,
+        onTableBallData,
+        trail,
+      };
+
+      return trail;
+    };
 
     const frame = (now: number) => {
       const dt = Math.min(MAX_FRAME_DT_SECONDS, Math.max(0, (now - lastTimestamp) / 1000));
@@ -2291,6 +2450,17 @@ export function App() {
             showShotTrail: showShotTrailRef.current,
           };
 
+          const postImpactCueTrail = resolveBeginnerPostImpactTrail(
+            snapshot,
+            aimToRender,
+            awaitingFreeBall,
+            dragPlacement !== null,
+          );
+          const aimForFrame: AimVisualState =
+            postImpactCueTrail !== null || aimToRender.postImpactCueTrail !== undefined
+              ? { ...aimToRender, postImpactCueTrail }
+              : aimToRender;
+
           const ctx = canvas.getContext("2d");
           if (ctx) {
             renderTableFrame(
@@ -2298,7 +2468,7 @@ export function App() {
               staticTable,
               vp,
               snapshot,
-              aimToRender,
+              aimForFrame,
               cueBallStyleRef.current,
               cushionImpactsRef.current,
               now,
@@ -2319,7 +2489,7 @@ export function App() {
       observer.disconnect();
       window.removeEventListener("resize", rebuildCanvasSize);
     };
-  }, [clearTurnToast, rebuildCanvasSize, showTurnToast, syncMatchUiFromSnapshot, syncUiFromSnapshot]);
+  }, [clearTurnToast, getTableGeometry, rebuildCanvasSize, showTurnToast, syncMatchUiFromSnapshot, syncUiFromSnapshot]);
 
   const getPointerCoords = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -2845,10 +3015,11 @@ export function App() {
     syncUiFromSnapshot(session);
   };
 
-  const maxTipOffsetRatio = sessionRef.current.getSnapshot().physics.maxTipOffsetRatio;
+  const practiceSnap = sessionRef.current.getSnapshot();
+  const maxTipOffsetRatio = practiceSnap.physics.maxTipOffsetRatio;
   const effectiveMuted = isMuted || volume <= 0;
   const activeGuidelineLabel =
-    GUIDELINE_OPTIONS.find((opt) => opt.value === guidelineLevel)?.label ?? "练习";
+    PRACTICE_GUIDELINE_OPTIONS.find((opt) => opt.value === guidelineLevel)?.label ?? "练习";
 
   const isOnlineMatch =
     appMode === "online-match" &&
@@ -2976,6 +3147,31 @@ export function App() {
     awaitingFreeBallNomination ||
     anyModalOpen ||
     !canActInOnlineTurn;
+
+  const stunGuide: StunGuideRecommendation | null = useMemo(() => {
+    if (appMode !== "practice" || guidelineLevel === "hardcore") {
+      return null;
+    }
+    if (phase !== "AIMING" || awaitingFreeBallNomination || isDraggingBall) {
+      return { status: "no-target" };
+    }
+    return computeStunTipRecommendation(
+      stunTargetDistance,
+      powerRatio,
+      practiceSnap.table,
+      practiceSnap.physics,
+    );
+  }, [
+    appMode,
+    awaitingFreeBallNomination,
+    guidelineLevel,
+    isDraggingBall,
+    phase,
+    powerRatio,
+    practiceSnap.physics,
+    practiceSnap.table,
+    stunTargetDistance,
+  ]);
   const canvasCursorClass =
     isOnlineMatch && !canActInOnlineTurn
       ? ""
@@ -3449,7 +3645,7 @@ export function App() {
           <div className="toolbar-section">
             <span className="toolbar-label">辅助线{isOnlineMatch ? "（房规锁定）" : " (G)"}</span>
             <div className="segmented-toggle" role="group" aria-label="辅助线档位">
-              {GUIDELINE_OPTIONS.map((opt) => (
+              {(appMode !== "practice" ? MATCH_GUIDELINE_OPTIONS : PRACTICE_GUIDELINE_OPTIONS).map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
@@ -3839,6 +4035,7 @@ export function App() {
             offset={tipOffset}
             maxTipOffsetRatio={maxTipOffsetRatio}
             disabled={controlsDisabled}
+            stunGuide={stunGuide}
             onChange={handleTipOffsetChange}
           />
         </div>

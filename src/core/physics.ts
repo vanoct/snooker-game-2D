@@ -50,6 +50,12 @@ export function clampCueTipOffset(offset?: CueTipOffset): CueTipOffset {
   return { x: rawX / mag, y: rawY / mag };
 }
 
+export function computeCueStrikeSpeed(power: number, physics: PhysicsConfig): number {
+  const clampedPower = Math.min(1, Math.max(0, power));
+  const curvedPower = Math.pow(clampedPower, physics.powerCurveExponent);
+  return physics.minCueSpeed + (physics.maxCueSpeed - physics.minCueSpeed) * curvedPower;
+}
+
 export function applyCueStrike(
   cueBall: BallState,
   angleRad: number,
@@ -58,10 +64,7 @@ export function applyCueStrike(
   table: TableDimensions,
   physics: PhysicsConfig,
 ): PhysicsEvent {
-  const clampedPower = Math.min(1, Math.max(0, power));
-  const curvedPower = Math.pow(clampedPower, physics.powerCurveExponent);
-  const speed =
-    physics.minCueSpeed + (physics.maxCueSpeed - physics.minCueSpeed) * curvedPower;
+  const speed = computeCueStrikeSpeed(power, physics);
   const tip = clampCueTipOffset(rawTipOffset);
 
   const dirX = Math.cos(angleRad);

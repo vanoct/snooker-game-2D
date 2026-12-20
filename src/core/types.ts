@@ -245,6 +245,23 @@ export interface BallShotTrail {
   readonly points: readonly TrailPoint[];
 }
 
+export type CuePostImpactEndReason =
+  | "settled"
+  | "potted"
+  | "cushion-limit"
+  | "distance-limit"
+  | "step-limit";
+
+export interface CuePostImpactTrail {
+  readonly firstTargetBallId: number;
+  readonly impactPoint: TrailPoint;
+  readonly points: readonly TrailPoint[];
+  readonly totalLengthMeters: number;
+  readonly cushionBounces: number;
+  readonly hitSecondaryBall: boolean;
+  readonly endReason: CuePostImpactEndReason;
+}
+
 export interface LastShotInput {
   readonly angleRad: number;
   readonly power: number;
